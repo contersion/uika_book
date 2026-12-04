@@ -17,6 +17,7 @@
 ## Workflow
 详细开发步骤见 `docs/IMPLEMENTATION_STEPS.md`。
 进行较大功能开发、重构、验收前，先阅读该文件。
+修改前端（尤其是阅读页进度、目录虚拟列表、PWA 缓存、UI 组件约定）前，先阅读 `docs/FRONTEND.md`。
 
 ## Commands
 - backend: `uvicorn app.main:app --reload`
@@ -33,6 +34,8 @@
 - 前端已配置 PWA（`vite-plugin-pwa`），Service Worker 会自动缓存静态资源。
 - 每次前端构建更新后，用户可能需要 Ctrl+F5 强制刷新并手动 Unregister SW，否则可能加载旧版。
 - 新增或修改 PWA 相关配置（manifest、图标、主题色）时，需同步验证 `vite.config.ts` 和 `index.html`。
+- 不要把 `png`、`woff2` 加回 Workbox `globPatterns`（会预缓存大图与数百个字体分片）；字体与封面走运行时缓存。
+- 图标原图放在 `frontend/design/`，不要放进 `public/`。
 
 ## Reading Page Refactor Rules
 - 阅读页允许进行 UI 重构与前端交互重构，但不得修改后端接口、数据库结构、API 字段语义。

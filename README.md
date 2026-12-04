@@ -2,9 +2,9 @@
 
 一个面向个人自托管场景的 TXT 在线阅读器。上传本地 TXT 后，系统会检测编码、解析章节并保存到书架；阅读时只按当前章节加载正文，并以 `chapter_index + char_offset` 同步阅读位置。
 
-当前文档版本：`v1.17`
+当前文档版本：`v1.19`
 
-更新记录：[UPDATE.md](./UPDATE.md)
+更新记录：[UPDATE.md](./UPDATE.md) · 前端架构：[docs/FRONTEND.md](./docs/FRONTEND.md)
 
 ## 核心能力
 
@@ -12,14 +12,16 @@
 - 内置中文章节、英文章节、卷章混合和全文模式规则
 - 自定义章节正则、flags、规则测试、默认规则和整书重解析
 - 规则应用前预览：展示预计章节数、前 10 个标题和全文降级提示
-- 书架搜索（支持书名、作者、文件名）、排序、分组、封面、元数据编辑和继续阅读
-- 书架支持 **3:4 轻小说海报网格** 与 **详细列表** 双视图切换（偏好自动记忆）
-- 按章节获取正文（后端内置基于文件 `mtime_ns` 的 LRU 文本缓存，连续翻章零重复磁盘解码），支持上一章、下一章、目录快速跳转和长目录虚拟滚动
-- 字号、行高、字间距、段间距、阅读宽度、阅读字体（霞鹜文楷 / 系统字体）和明暗主题设置
+- 书架搜索（支持书名、作者、文件名）、排序、分组、封面、元数据编辑，顶部"继续阅读"横幅一键回到最近在读的书
+- 书架支持 **3:4 轻小说海报网格** 与 **详细列表** 双视图切换（偏好自动记忆）；无封面书籍按书名自动生成不同配色的封面
+- 按章节获取正文（后端内置基于文件 `mtime_ns` 的 LRU 文本缓存，前端空闲时预取下一章），支持上一章、下一章、目录快速跳转和长目录虚拟滚动
+- 字号、行高、字间距、段间距、阅读宽度、阅读字体（霞鹜文楷 / 系统字体）和明暗主题设置；字体自托管，调整排版或旋转屏幕后保持在原来的段落
+- 按段落精确记录阅读位置，刷新或换设备后回到同一段；移动端可选"点击翻页"
 - 以账号为主数据源同步阅读进度、阅读偏好和书架筛选状态
 - 二次元「初华（Uika）星空印象色」界面：星空薰衣草紫 + 香槟星光金配色、毛玻璃浮动导航与工具栏、UI 现代圆体与阅读正文衬线体双轨分离、阅读区护眼微紫羊皮纸 / 深邃星夜底色，全局明暗主题一键切换
 - 浏览器统一通过同源 `/api` 访问后端，无需跨域配置
-- PC、移动端响应式界面和可安装的 PWA（Nginx 严禁缓存 `sw.js`/`index.html`，配合 Workbox 热更新）
+- PC、移动端响应式界面和可安装的 PWA（预缓存约 700KB 应用壳，字体与封面按需缓存；Nginx 严禁缓存 `sw.js`/`index.html`，配合 Workbox 热更新）
+- 已登录用户秒开：本地缓存用户信息并后台校验会话，弱网或离线时仍可打开界面
 - 应用内统一提示及危险操作确认对话框
 
 如果正则没有匹配到章节，后端会自动降级为“全文”单章节，保证书籍仍可阅读。
@@ -231,6 +233,8 @@ node frontend/scripts/verify-ui-fixes.mjs
 node frontend/scripts/verify-reader-page-layout.mjs
 ```
 
+阅读页进度模型、缓存策略、虚拟列表约定和手动验证清单见 [docs/FRONTEND.md](./docs/FRONTEND.md)。
+
 ## 使用流程
 
 1. 登录后进入书架，上传 `.txt` 文件。
@@ -256,13 +260,13 @@ node frontend/scripts/verify-reader-page-layout.mjs
 
 ### 阅读与同步
 
-- 章节正文通过 `/api/books/{book_id}/chapters/{chapter_index}` 单章获取。
-- 阅读位置以 `chapter_index + char_offset` 为准，`percent` 只用于显示。
-- 页面滚动时节流同步；切章、隐藏页面、离开阅读页和关闭页面前会再次尝试保存。
-- 服务端以 `updated_at` 处理进度冲突，较旧的提交不会覆盖较新的位置。
-- 阅读偏好和书架筛选状态保存在用户的 `preferences_json` 中，浏览器本地存储仅作为兼容与恢复兜底。
-- 章节目录抽屉固定显示进度与快速跳转，长目录只在章节列表内部滚动。
-- 长目录使用虚拟滚动，条目为固定高度；调整目录条目样式时必须同步 `CATALOG_ITEM_ESTIMATED_HEIGHT`。
+- 章节正文通过 `/api/books/{book_id}/chapters/{chapter_index}` 单章获取；前端缓存最近 5 章，并在空闲时预取下一章。
+- 阅读位置以 `chapter_index + char_offset` 为准，`percent` 只用于显示。前端按段落在原始章节文本中的偏移测量和恢复位置，不受图片、段间距和字号影响。
+- 页面滚动时节流同步（5 秒）；切章、隐藏页面、离开阅读页和关闭页面前会再次尝试保存，未同步成功的进度保留在本地。
+- 服务端以 `updated_at` 处理进度冲突，较旧的提交不会覆盖较新的位置；打开书时前端同样按 `updated_at` 在本地备份与云端进度之间取较新的一份。
+- 阅读偏好和书架筛选状态保存在用户的 `preferences_json` 中，浏览器本地存储仅作为兼容与恢复兜底；"点击翻页"和书架视图仅保存在当前浏览器。
+- 章节目录抽屉固定显示进度与快速跳转，长目录只在章节列表内部滚动；抽屉打开时页面滚动被锁定。
+- 目录使用固定行高虚拟列表；调整目录条目样式时必须同步脚本中的行高常量（见 [docs/FRONTEND.md](./docs/FRONTEND.md#3-虚拟列表)）。
 
 ## 同源访问
 
@@ -283,9 +287,11 @@ node frontend/scripts/verify-reader-page-layout.mjs
 - Android Chrome：浏览器菜单中选择“安装应用”或“添加到主屏幕”。
 - iOS Safari：分享菜单中选择“添加到主屏幕”。
 
-Service Worker 只预缓存前端应用壳和本地静态资源，不缓存 API 响应。离线时可能仍能打开界面，但无法重新获取书架、章节或同步进度。
+Service Worker 预缓存前端应用壳（JS/CSS/HTML 与小图标，约 700KB），字体分片与书籍封面在首次使用时进入运行时缓存，不缓存 API 响应。已登录用户离线时仍能打开界面，但无法重新获取书架、章节或同步进度（未同步的进度会保留在本地，下次打开时合并）。
 
 前端更新后如果仍看到旧界面，可先强制刷新；仍未更新时，在浏览器开发者工具中注销旧 Service Worker 后重新加载。
+
+Nginx 对带 hash 的 `/assets/` 资源设置 1 年长缓存，文本类资源在构建期预压缩为 `.gz` 并通过 `gzip_static` 发送。
 
 ## 反向代理
 
@@ -349,19 +355,21 @@ Service Worker 只预缓存前端应用壳和本地静态资源，不缓存 API 
 │   ├── uploads/           # 运行期书籍与封面（Git 忽略）
 │   └── backups/           # 备份产物（Git 忽略）
 ├── frontend/
-│   ├── public/            # PWA 图标
+│   ├── design/            # 图标设计原图（不进入构建产物）
+│   ├── public/            # PWA 图标与登录页头像
 │   ├── scripts/           # 前端静态回归脚本
 │   └── src/
 │       ├── api/           # API 客户端
 │       ├── components/    # 业务组件与 UI 基础组件
-│       ├── composables/   # 跨页复用的组合式函数
+│       ├── composables/   # 组合式函数（阅读正文、进度同步、虚拟列表等）
 │       ├── layouts/       # 应用布局
 │       ├── pages/         # 登录、书架、详情、阅读、规则页
 │       ├── router/        # 路由和鉴权守卫
 │       ├── stores/        # Pinia 状态
 │       ├── styles/        # 全局主题样式
 │       ├── types/         # TypeScript API 类型
-│       └── utils/         # token、通知和格式化等工具
+│       └── utils/         # 正文分块、虚拟窗口、token、通知和格式化等工具
+├── docs/FRONTEND.md               # 前端架构与实现说明
 ├── docs/IMPLEMENTATION_STEPS.md   # 历史需求记录（归档）
 ├── development-process.md         # 历史流程记录（归档）
 ├── .github/workflows/ci.yml       # GitHub Actions CI
@@ -390,7 +398,11 @@ Compose 当前固定 `DEBUG=false`，这是预期行为。按本文 Docker 章�
 
 ### 封面显示失败
 
-确认反向代理同时转发 `/media/covers/`。封面接口只接受 JPG、JPEG、PNG 和 WebP。
+确认反向代理同时转发 `/media/covers/`。封面接口只接受 JPG、JPEG、PNG 和 WebP。更换封面后，Service Worker 可能先显示一次旧封面，再次打开即更新。
+
+### 更新后界面没变
+
+先 Ctrl+F5 强制刷新；已安装的 PWA 在阅读页内不会自动刷新，离开阅读页后才切换到新版。仍是旧版时在开发者工具 Application 面板注销 Service Worker 后重新加载。
 
 ### 分组无法删除
 
@@ -399,6 +411,7 @@ Compose 当前固定 `DEBUG=false`，这是预期行为。按本文 Docker 章�
 ## 相关文档
 
 - [更新日志](./UPDATE.md)
+- [前端架构与实现说明](./docs/FRONTEND.md)
 - [后端快速启动](./backend/README.md)
 - [前端开发说明](./frontend/README.md)
 - [前端 UI 迁移记录](./frontend/MIGRATION.md)
