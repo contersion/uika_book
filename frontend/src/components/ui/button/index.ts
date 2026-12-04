@@ -11,14 +11,15 @@ export const buttonVariants = cva(
         destructive: "bg-[var(--button-destructive-bg)] text-white shadow-sm hover:bg-[var(--button-destructive-hover)]",
         outline: "border border-[var(--button-outline-border)] bg-[var(--button-outline-bg)] text-[var(--button-outline-text)] hover:border-[var(--primary-color)] hover:bg-[var(--button-outline-hover)]",
         secondary: "bg-[var(--button-secondary-bg)] text-[var(--button-secondary-text)] hover:bg-[var(--button-secondary-hover)] border border-[var(--button-secondary-border)]",
-        ghost: "text-[var(--button-ghost-text)] hover:bg-[var(--button-ghost-hover)] hover:text-[var(--primary-color)]",
+        ghost: "border border-transparent bg-[color-mix(in_srgb,var(--button-ghost-hover)_45%,transparent)] text-[var(--button-ghost-text)] hover:border-[var(--button-outline-border)] hover:bg-[var(--button-ghost-hover)] hover:text-[var(--primary-color)]",
         link: "text-[var(--button-link-text)] bg-[var(--button-link-bg)] hover:bg-[var(--button-link-hover-bg)] underline-offset-4 hover:underline",
       },
       size: {
         default: "h-9 px-4 py-2",
-        sm: "h-8 rounded-lg px-3 text-xs",
+        // 触屏设备上小按钮至少 40px 高，保证可点击面积
+        sm: "h-8 rounded-lg px-3 text-xs [@media(pointer:coarse)]:h-10",
         lg: "h-11 rounded-xl px-7 text-[15px]",
-        icon: "h-9 w-9",
+        icon: "h-9 w-9 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-10",
       },
     },
     defaultVariants: {

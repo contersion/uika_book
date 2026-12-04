@@ -2,6 +2,7 @@
   <Dialog :open="notificationDialogState.open" @update:open="handleNotificationOpenChange">
     <DialogContent
       overlay-class="!z-[1000] bg-black/45 backdrop-blur-[2px]"
+      :show-close="false"
       class="!z-[1001] w-[calc(100%-2rem)] max-w-sm overflow-hidden rounded-3xl p-0 shadow-[var(--shadow-modal)]"
     >
       <div class="app-notification-dialog__layout">

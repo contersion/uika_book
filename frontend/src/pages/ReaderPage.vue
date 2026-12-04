@@ -77,6 +77,7 @@
             >
               <ArrowLeft :size="19" :stroke-width="1.8" />
             </button>
+            <span v-if="isCompactViewport" class="reader-rail__title">{{ currentChapterTitle }}</span>
             <button
               type="button"
               class="reader-rail__action"
@@ -208,12 +209,16 @@
     </div>
 
     <transition name="reader-drawer">
-      <div v-if="isDrawerOpen" class="reader-drawer">
+      <div
+        v-if="isDrawerOpen"
+        class="reader-drawer"
+        :class="{ 'reader-drawer--settings': activeDrawer === 'settings' }"
+      >
         <div class="reader-drawer__backdrop" @click="activeDrawer = null"></div>
         <div
           class="reader-drawer__panel"
           :class="{ 'reader-drawer__panel--catalog': activeDrawer === 'catalog' }"
-          :style="{ width: drawerWidth + 'px' }"
+          :style="drawerPanelStyle"
         >
         <template v-if="activeDrawer === 'catalog'">
           <div
@@ -259,28 +264,21 @@
               class="reader-catalog__list reader-catalog__list--drawer"
               @scroll="handleCatalogScroll"
             >
-              <div
-                v-if="chapters.length > 200"
-                :style="{ height: catalogTopPadding + 'px' }"
-              />
-              <button
-                v-for="chapter in catalogVisibleChapters"
-                :key="`drawer-${chapter.id}`"
-                type="button"
-                class="reader-catalog__item"
-                :ref="(element) => setCatalogItemRef(chapter.chapter_index, element)"
-                :class="{
-                  'reader-catalog__item--active': chapter.chapter_index === currentChapterIndex,
-                }"
-                @click="handleChapterSelect(chapter.chapter_index)"
-              >
-                <span class="reader-catalog__index">{{ formatChapterOrdinal(chapter.chapter_index) }}</span>
-                <strong class="reader-catalog__title">{{ chapter.chapter_title }}</strong>
-              </button>
-              <div
-                v-if="chapters.length > 200"
-                :style="{ height: catalogBottomPadding + 'px' }"
-              />
+              <div class="reader-catalog__track" :style="catalogTrackStyle">
+                <button
+                  v-for="{ item: chapter } in catalogVisibleItems"
+                  :key="`drawer-${chapter.id}`"
+                  type="button"
+                  class="reader-catalog__item"
+                  :class="{
+                    'reader-catalog__item--active': chapter.chapter_index === currentChapterIndex,
+                  }"
+                  @click="handleChapterSelect(chapter.chapter_index)"
+                >
+                  <span class="reader-catalog__index">{{ formatChapterOrdinal(chapter.chapter_index) }}</span>
+                  <strong class="reader-catalog__title">{{ chapter.chapter_title }}</strong>
+                </button>
+              </div>
             </div>
           </div>
         </template>
@@ -380,6 +378,24 @@
               </div>
               <Slider v-model="preferences.contentWidth" :min="56" :max="96" :step="1" />
             </section>
+
+            <section v-if="isCompactViewport" class="reader-settings__group">
+              <div class="reader-settings__label-row">
+                <span>点击翻页</span>
+                <strong>{{ tapPagingEnabled ? '已开启' : '已关闭' }}</strong>
+              </div>
+              <div class="reader-settings__theme-mode">开启后点击屏幕左/右三分之一翻上/下一屏，中间呼出工具栏</div>
+              <div class="flex flex-wrap gap-2">
+                <label class="reader-radio" :class="{ 'reader-radio--active': !tapPagingEnabled }">
+                  <input v-model="tapPagingEnabled" type="radio" :value="false" class="sr-only" />
+                  <span>关闭</span>
+                </label>
+                <label class="reader-radio" :class="{ 'reader-radio--active': tapPagingEnabled }">
+                  <input v-model="tapPagingEnabled" type="radio" :value="true" class="sr-only" />
+                  <span>开启</span>
+                </label>
+              </div>
+            </section>
             </div>
           </div>
         </template>
@@ -389,46 +405,51 @@
     </div>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import type { ComponentPublicInstance } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Slider } from "@/components/ui/slider";
 import { useRoute, useRouter } from "vue-router";
 import { ArrowLeft, ChevronLeft, ChevronRight, Library, List, Settings, X } from "lucide-vue-next";
+// 自托管霹鹜文楷（正文 400 + 标题 700）：随阅读页 chunk 加载，按 unicode-range 只拉取用到的分片。
+import "lxgw-wenkai-webfont/lxgwwenkai-regular.css";
+import "lxgw-wenkai-webfont/lxgwwenkai-bold.css";
 
 import { booksApi } from "../api/books";
-import { ApiError, buildApiUrl, getErrorMessage, resolveApiAssetUrl } from "../api/client";
+import { ApiError, getErrorMessage } from "../api/client";
 import { usePreferencesStore } from "../stores/preferences";
+import type { ReaderPreferencesState } from "../stores/preferences";
 import { useBooksCacheStore } from "../stores/booksCache";
-import type {
-  BookChapter,
-  BookChapterContent,
-  ReadingProgress,
-  ReadingProgressPayload,
-} from "../types/api";
+import type { BookChapter, BookChapterContent } from "../types/api";
 import PageStatusPanel from "../components/PageStatusPanel.vue";
 import { formatPercent } from "../utils/format";
-import { buildBlockCharPrefixSums, computeMeasurableRenderedLength, resolveMountedCountForOffset } from "../utils/reader-window";
+import { pickNewestProgress } from "../utils/reader-content";
 import { createRequestGuard } from "../utils/request-guard";
-import { authTokenStorage } from "../utils/token";
+import { useFixedVirtualList } from "../composables/useFixedVirtualList";
+import { useReaderContent } from "../composables/useReaderContent";
+import {
+  PROGRESS_THROTTLE_MS,
+  loadProgressFromLocal,
+  saveProgressToLocal,
+  toProgressSnapshot,
+  useReaderProgressSync,
+} from "../composables/useReaderProgressSync";
+import type { ProgressSnapshot } from "../composables/useReaderProgressSync";
 
-const PROGRESS_THROTTLE_MS = 5000;
-const PERSIST_LOCAL_DEBOUNCE_MS = 300;
-// 超长章节（如“全文”降级）分批渲染的批次大小：初始挂载一批，滚动到底部附近再追加。
-// 块数不超过该值的章节永远全量挂载，渲染路径与之前完全一致。
-const CONTENT_RENDER_BATCH_SIZE = 200;
-const READER_SCROLL_ANCHOR = 120;
 const COMPACT_BREAKPOINT = 980;
 const MOBILE_CONTENT_WIDTH_MIN_PERCENT = 84;
 const MOBILE_CONTENT_WIDTH_MAX_PERCENT = 100;
-// 目录项固定渲染高度 72px + 列表 gap 10px = 82px 步长；
-// 改 .reader-catalog__item 的高度/padding/gap 时必须同步此常量
-const CATALOG_ITEM_ESTIMATED_HEIGHT = 82;
-const CATALOG_OVERSCAN = 8;
+// 目录项固定高度 72px（.reader-catalog__item）+ 轨道 gap 10px（.reader-catalog__track）；改 CSS 时必须同步。
+const CATALOG_ITEM_HEIGHT = 72;
+const CATALOG_ITEM_GAP = 10;
+// 章节正文内存缓存条数（含预取的下一章）。
+const CHAPTER_CACHE_LIMIT = 5;
+// 程序触发滚动后忽略滚动事件的时长，避免把定位过程误记为阅读进度。
+const PROGRAMMATIC_SCROLL_SUPPRESS_MS = 420;
+const SMOOTH_SCROLL_SUPPRESS_MS = 900;
+const RESIZE_SETTLE_MS = 180;
 
-type ProgressSnapshot = ReadingProgressPayload;
 type ReaderDrawerView = "catalog" | "settings";
 
 interface RouteChapterState {
@@ -436,26 +457,6 @@ interface RouteChapterState {
   valid: boolean;
   value: number;
 }
-
-interface ReaderChapterContentView {
-  body: string;
-  trimmedPrefixLength: number;
-}
-
-interface ReaderParagraphBlock {
-  type: "paragraph";
-  content: string;
-}
-
-interface ReaderImageBlock {
-  type: "image";
-  src: string;
-  alt: string;
-}
-
-type ReaderContentBlock = ReaderParagraphBlock | ReaderImageBlock;
-
-const READER_IMAGE_TAG_PATTERN = /<img\b[^>]*>/giu;
 
 const props = withDefaults(
   defineProps<{
@@ -471,42 +472,89 @@ const route = useRoute();
 const router = useRouter();
 const preferencesStore = usePreferencesStore();
 const booksCacheStore = useBooksCacheStore();
-const chapters = ref<BookChapter[]>([]);
+
+// 阅读偏好直接透传 store：读走 store 响应式，写走 patchReader（含归一化与防抖保存），
+// 不再维护本地副本 + 双向 deep watch，避免保存响应回灌时把滑块"拉回"。
+const preferences = new Proxy({} as ReaderPreferencesState, {
+  get: (_target, key) => preferencesStore.reader[key as keyof ReaderPreferencesState],
+  set: (_target, key, value) => {
+    preferencesStore.patchReader({ [key]: value } as Partial<ReaderPreferencesState>);
+    return true;
+  },
+});
+
+// 章节列表与正文都是整体替换，用 shallowRef 避免对上千章目录做深层代理。
+const chapters = shallowRef<BookChapter[]>([]);
+const currentChapter = shallowRef<BookChapterContent | null>(null);
 const bookTitle = ref("");
-const progress = ref<ProgressSnapshot | null>(null);
-const sessionProgress = ref<ProgressSnapshot | null>(null);
-const currentChapter = ref<BookChapterContent | null>(null);
 const currentChapterIndex = ref(0);
-const hasMeaningfulReadingActivity = ref(false);
 const loading = ref(true);
 const chapterLoading = ref(false);
 const pageError = ref<string | null>(null);
 const chapterError = ref<string | null>(null);
-const syncState = ref<"idle" | "pending" | "syncing" | "error">("idle");
-const preferences = reactive({
-  ...preferencesStore.reader,
-});
 const contentRef = ref<HTMLElement | null>(null);
-const catalogListRef = ref<HTMLElement | null>(null);
 const activeDrawer = ref<ReaderDrawerView | null>(null);
 const mobileChromeVisible = ref(false);
 const viewportWidth = ref(COMPACT_BREAKPOINT + 200);
-const catalogItemRefs = new Map<number, HTMLElement>();
-const catalogScrollTop = ref(0);
-const catalogListHeight = ref(0);
 const catalogJumpIndex = ref(0);
 
-let progressSaveTimer: ReturnType<typeof setTimeout> | null = null;
-let persistLocalTimer: ReturnType<typeof setTimeout> | null = null;
 let scrollRafId: number | null = null;
-let saveInFlight = false;
-let queuedSnapshot: ProgressSnapshot | null = null;
-let lastSavedProgressKey = "";
 let suppressScrollTrackingUntil = 0;
-let catalogScrollToken = 0;
+let userScrolledSinceRestore = false;
+let layoutRestoreToken = 0;
+let resizeAnchorOffset: number | null = null;
+let resizeTimer: ReturnType<typeof setTimeout> | null = null;
 // 切章/整页加载请求守卫：快速连点或 bookId 切换时，旧响应不得覆盖新状态。
 const chapterRequestGuard = createRequestGuard();
 const readerLoadGuard = createRequestGuard();
+// 章节正文缓存（Map 插入序即 LRU 序），用于"下一章"预取与回翻。
+const chapterContentCache = new Map<number, Promise<BookChapterContent>>();
+
+const currentChapterTitle = computed(() => {
+  return (
+    currentChapter.value?.chapter_title ||
+    chapters.value.find((chapter) => chapter.chapter_index === currentChapterIndex.value)?.chapter_title ||
+    "正在载入章节"
+  );
+});
+
+const {
+  visibleBlocks: visibleChapterBlocks,
+  hasMoreBlocks,
+  contentSentinelRef,
+  measureViewportCharOffset,
+  scrollToCharOffset,
+} = useReaderContent({
+  currentChapter,
+  fallbackTitle: currentChapterTitle,
+  contentRef,
+});
+
+const {
+  progress,
+  sessionProgress,
+  syncState,
+  hasMeaningfulReadingActivity,
+  reset: resetProgressSync,
+  recordSnapshot,
+  flush: flushProgress,
+  dispose: disposeProgressSync,
+} = useReaderProgressSync({
+  bookId: () => props.bookId,
+  captureSnapshot: () => captureCurrentProgressSnapshot(),
+  canSync: () => !!currentChapter.value,
+});
+
+const {
+  containerRef: catalogListRef,
+  visibleItems: catalogVisibleItems,
+  trackStyle: catalogTrackStyle,
+  onScroll: handleCatalogScroll,
+  scrollToIndex: scrollCatalogToIndex,
+} = useFixedVirtualList(chapters, {
+  itemHeight: CATALOG_ITEM_HEIGHT,
+  gap: CATALOG_ITEM_GAP,
+});
 
 const isCompactViewport = computed(() => viewportWidth.value <= COMPACT_BREAKPOINT);
 const shouldShowChrome = computed(() => !isCompactViewport.value || mobileChromeVisible.value);
@@ -515,103 +563,23 @@ const readerThemeClass = computed(() => `reader-page--${preferences.theme}`);
 const readerThemeLabel = computed(() => (preferences.theme === "dark" ? "黑夜模式" : "白天模式"));
 const drawerTitle = computed(() => (activeDrawer.value === "settings" ? "阅读设置" : "章节目录"));
 const drawerWidth = computed(() => Math.min(Math.max(viewportWidth.value - 24, 280), 380));
-const isDrawerOpen = computed({
-  get: () => activeDrawer.value !== null,
-  set: (value: boolean) => {
-    if (!value) {
-      activeDrawer.value = null;
-    }
-  },
-});
-const currentChapterTitle = computed(() => {
-  return (
-    currentChapter.value?.chapter_title ||
-    chapters.value.find((chapter) => chapter.chapter_index === currentChapterIndex.value)?.chapter_title ||
-    "正在载入章节"
-  );
-});
-const currentChapterContentView = computed<ReaderChapterContentView>(() => {
-  if (!currentChapter.value) {
-    return {
-      body: "",
-      trimmedPrefixLength: 0,
-    };
-  }
-
-  return buildReaderChapterContentView(
-    currentChapter.value.content,
-    currentChapter.value.chapter_title || currentChapterTitle.value,
-  );
-});
-const currentChapterBody = computed(() => currentChapterContentView.value.body);
-const currentChapterBlocks = computed(() => buildReaderContentBlocks(currentChapterBody.value));
-// 分批渲染：visibleChapterBlocks 只包含已挂载部分；普通章节始终全量。
-const mountedBlockCount = ref(0);
-const blockCharPrefixSums = computed(() =>
-  buildBlockCharPrefixSums(
-    currentChapterBlocks.value.map((block) => (block.type === "paragraph" ? block.content.length : 0)),
-  ),
+const isDrawerOpen = computed(() => activeDrawer.value !== null);
+// 手机端设置面板为底部弹层（宽度由 CSS 决定），其余情况按视口计算抽屉宽度。
+const drawerPanelStyle = computed(() =>
+  activeDrawer.value === "settings" && isCompactViewport.value
+    ? undefined
+    : { width: `${drawerWidth.value}px` },
 );
-const totalBlockChars = computed(() => {
-  const sums = blockCharPrefixSums.value;
-  return sums.length > 0 ? sums[sums.length - 1] : 0;
-});
-const mountedBlockChars = computed(() =>
-  mountedBlockCount.value > 0 ? (blockCharPrefixSums.value[mountedBlockCount.value - 1] ?? 0) : 0,
-);
-const visibleChapterBlocks = computed(() => currentChapterBlocks.value.slice(0, mountedBlockCount.value));
-const hasMoreBlocks = computed(() => mountedBlockCount.value < currentChapterBlocks.value.length);
-const contentSentinelRef = ref<HTMLElement | null>(null);
-let contentSentinelObserver: IntersectionObserver | null = null;
-
-watch(currentChapterBlocks, (blocks) => {
-  // 切章后重置挂载窗口：超长章节先挂载首批，普通章节直接全量。
-  const canWindow = typeof IntersectionObserver !== "undefined";
-  mountedBlockCount.value = canWindow ? Math.min(blocks.length, CONTENT_RENDER_BATCH_SIZE) : blocks.length;
-});
-
-// 当前已挂载部分对应的可测量正文长度；全量挂载时严格等于正文长度（与旧行为一致）。
-function getMeasurableRenderedLength() {
-  return computeMeasurableRenderedLength(
-    currentChapterBody.value.length,
-    mountedBlockChars.value,
-    totalBlockChars.value,
-  );
-}
-
-function appendNextContentBatch() {
-  if (!hasMoreBlocks.value) {
-    return;
-  }
-  mountedBlockCount.value = Math.min(
-    mountedBlockCount.value + CONTENT_RENDER_BATCH_SIZE,
-    currentChapterBlocks.value.length,
-  );
-}
-
-// 恢复进度定位前，先确保目标位置所在的块已挂载。
-function ensureBlocksMountedForCharOffset(charOffset: number) {
-  const required = resolveMountedCountForOffset({
-    prefixSums: blockCharPrefixSums.value,
-    targetCharsInBody: clamp(charOffset - currentChapterTrimmedPrefixLength.value, 0, currentChapterBody.value.length),
-    renderedLength: currentChapterBody.value.length,
-    batchSize: CONTENT_RENDER_BATCH_SIZE,
-  });
-  if (required > mountedBlockCount.value) {
-    mountedBlockCount.value = required;
-  }
-}
-
-watch(contentSentinelRef, (element, previous) => {
-  if (previous && contentSentinelObserver) {
-    contentSentinelObserver.unobserve(previous);
-  }
-  if (element && contentSentinelObserver) {
-    contentSentinelObserver.observe(element);
+// 点击翻页：纯前端偏好（不进服务端偏好结构），仅移动端生效。
+const TAP_PAGING_STORAGE_KEY = "uika_book.reader.tap-paging";
+const tapPagingEnabled = ref(readTapPagingPreference());
+watch(tapPagingEnabled, (enabled) => {
+  try {
+    localStorage.setItem(TAP_PAGING_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore
   }
 });
-
-const currentChapterTrimmedPrefixLength = computed(() => currentChapterContentView.value.trimmedPrefixLength);
 const currentChapterPositionLabel = computed(() => {
   if (chapters.value.length === 0) {
     return "暂无目录";
@@ -661,7 +629,7 @@ const syncedProgressLabel = computed(() => {
   }
 
   if (syncState.value === "pending") {
-    return `本地阅读到 ${displayPercent}，将于 15 秒内自动同步`;
+    return `本地阅读到 ${displayPercent}，将于 ${Math.round(PROGRESS_THROTTLE_MS / 1000)} 秒内自动同步`;
   }
 
   if (syncState.value === "error") {
@@ -685,62 +653,6 @@ const readerStyleVars = computed(() => ({
   "--reader-content-width": `${preferences.contentWidth}ch`,
   "--reader-content-width-mobile": `${mapReaderContentWidthForMobile(preferences.contentWidth)}%`,
 }));
-
-const catalogVirtualStart = computed(() => {
-  const start = Math.floor(catalogScrollTop.value / CATALOG_ITEM_ESTIMATED_HEIGHT);
-  return Math.max(0, start - CATALOG_OVERSCAN);
-});
-
-const catalogVirtualEnd = computed(() => {
-  if (catalogListHeight.value <= 0) {
-    return chapters.value.length;
-  }
-  const visibleCount = Math.ceil(catalogListHeight.value / CATALOG_ITEM_ESTIMATED_HEIGHT);
-  const end = catalogVirtualStart.value + visibleCount + CATALOG_OVERSCAN * 2;
-  return Math.min(chapters.value.length, end);
-});
-
-const catalogVisibleChapters = computed(() => {
-  if (chapters.value.length <= 200) {
-    return chapters.value;
-  }
-  return chapters.value.slice(catalogVirtualStart.value, catalogVirtualEnd.value);
-});
-
-const catalogTopPadding = computed(() => catalogVirtualStart.value * CATALOG_ITEM_ESTIMATED_HEIGHT);
-
-const catalogBottomPadding = computed(() =>
-  Math.max(0, (chapters.value.length - catalogVirtualEnd.value) * CATALOG_ITEM_ESTIMATED_HEIGHT)
-);
-
-// 本地偏好 → store。store 被外部修改时由下方反向 watch 同步回来，
-// syncingPreferencesFromStore 防止两个 watch 互相触发。
-let syncingPreferencesFromStore = false;
-
-watch(
-  preferences,
-  (value) => {
-    if (syncingPreferencesFromStore) {
-      return;
-    }
-    preferencesStore.patchReader(value);
-  },
-  { deep: true },
-);
-
-// store → 本地偏好：全局主题切换、服务端偏好回灌等外部修改后，
-// 本地副本保持同步，避免下一次本地操作把旧值整体覆盖回 store。
-watch(
-  () => preferencesStore.reader,
-  (value) => {
-    syncingPreferencesFromStore = true;
-    Object.assign(preferences, value);
-    void nextTick(() => {
-      syncingPreferencesFromStore = false;
-    });
-  },
-  { deep: true },
-);
 
 watch(
   () => props.bookId,
@@ -784,62 +696,72 @@ watch(
     }
 
     catalogJumpIndex.value = currentChapterIndex.value;
-    void scheduleCatalogAutoScroll();
+    void scrollCatalogToCurrentChapter();
   },
 );
 
-watch(
-  catalogJumpIndex,
-  (index) => {
-    const catalogList = catalogListRef.value;
-    if (!catalogList || chapters.value.length === 0) {
-      return;
-    }
+watch(catalogJumpIndex, (index) => {
+  if (activeDrawer.value === "catalog") {
+    scrollCatalogToIndex(index);
+  }
+});
 
-    if (chapters.value.length > 200) {
-      catalogList.scrollTop = index * CATALOG_ITEM_ESTIMATED_HEIGHT;
-    } else {
-      const targetItem = catalogItemRefs.get(index);
-      if (targetItem) {
-        targetItem.scrollIntoView({ block: "center", behavior: "smooth" });
-      }
-    }
-  },
-);
+// 抽屉打开时锁住页面滚动：避免双滚动条，也避免列表滚到底后滚动链传到正文、误更新阅读进度。
+watch(isDrawerOpen, (open) => setPageScrollLocked(open));
 
+function setPageScrollLocked(locked: boolean) {
+  if (typeof document === "undefined") {
+    return;
+  }
+  document.documentElement.classList.toggle("reader-scroll-locked", locked);
+}
+
+function readTapPagingPreference() {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(TAP_PAGING_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+watch(currentChapterIndex, (value, previousValue) => {
+  if (value === previousValue || activeDrawer.value !== "catalog") {
+    return;
+  }
+
+  catalogJumpIndex.value = value;
+  void scrollCatalogToCurrentChapter();
+});
+
+// 排版参数变化会让正文重排：在 DOM 更新前（pre）测量焦点处偏移，更新后滚回同一位置。
+// 多源形式逐项比较，只切换主题等不影响排版的修改不会触发。
 watch(
-  () => catalogVirtualStart.value,
+  [
+    () => preferences.fontSize,
+    () => preferences.lineHeight,
+    () => preferences.letterSpacing,
+    () => preferences.paragraphSpacing,
+    () => preferences.contentWidth,
+    () => preferences.fontFamily,
+  ],
   () => {
-    catalogItemRefs.clear();
-  },
-);
-
-watch(
-  currentChapterIndex,
-  (value, previousValue) => {
-    if (value === previousValue || activeDrawer.value !== "catalog") {
+    if (loading.value || chapterLoading.value || !currentChapter.value) {
       return;
     }
 
-    catalogJumpIndex.value = value;
-    void scheduleCatalogAutoScroll();
+    const offset = measureViewportCharOffset() ?? getSessionOffsetForCurrentChapter();
+    if (offset === null) {
+      return;
+    }
+
+    void restoreLayoutAnchor(offset, preferences.fontFamily === "lxgwwenkai");
   },
+  { flush: "pre" },
 );
 
 onMounted(() => {
   if (typeof window === "undefined") {
     return;
-  }
-
-  if (typeof IntersectionObserver !== "undefined") {
-    contentSentinelObserver = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          appendNextContentBatch();
-        }
-      },
-      { rootMargin: "800px 0px" },
-    );
   }
 
   syncViewportState();
@@ -850,28 +772,33 @@ onMounted(() => {
   document.addEventListener("visibilitychange", handleVisibilityChange);
 });
 
-onUnmounted(() => {
-  clearScheduledProgressSync();
-  catalogScrollToken += 1;
-  catalogItemRefs.clear();
-  contentSentinelObserver?.disconnect();
-  contentSentinelObserver = null;
-  // 使进行中的切章/加载请求失效，卸载后不得再写状态。
+onBeforeUnmount(() => {
+  // 卸载前（DOM 仍在文档中）备份当前进度，防止导航后刷新丢失。
+  if (hasMeaningfulReadingActivity.value) {
+    const snapshot = captureCurrentProgressSnapshot() ?? sessionProgress.value;
+    if (snapshot) {
+      saveProgressToLocal(props.bookId, snapshot);
+    }
+  }
+
+  disposeProgressSync();
+  // 使进行中的切章/加载/定位任务失效，卸载后不得再写状态。
   chapterRequestGuard.invalidate();
   readerLoadGuard.invalidate();
-
-  if (scrollRafId !== null && typeof window !== "undefined") {
-    window.cancelAnimationFrame(scrollRafId);
-    scrollRafId = null;
-  }
-  if (persistLocalTimer !== null && typeof window !== "undefined") {
-    // 卸载时会直接保存当前快照（见下方），清掉防抖定时器避免旧快照覆盖。
-    window.clearTimeout(persistLocalTimer);
-    persistLocalTimer = null;
-  }
+  layoutRestoreToken += 1;
+  chapterContentCache.clear();
 
   if (typeof window === "undefined") {
     return;
+  }
+
+  if (scrollRafId !== null) {
+    window.cancelAnimationFrame(scrollRafId);
+    scrollRafId = null;
+  }
+  if (resizeTimer !== null) {
+    clearTimeout(resizeTimer);
+    resizeTimer = null;
   }
 
   window.removeEventListener("resize", handleWindowResize);
@@ -879,12 +806,7 @@ onUnmounted(() => {
   window.removeEventListener("pagehide", handlePageHide);
   window.removeEventListener("beforeunload", handleBeforeUnload);
   document.removeEventListener("visibilitychange", handleVisibilityChange);
-
-  // 卸载前同步备份到本地，防止导航后刷新丢失进度
-  const snapshot = captureCurrentProgressSnapshot();
-  if (snapshot) {
-    saveProgressToLocal(props.bookId, snapshot);
-  }
+  setPageScrollLocked(false);
 
   void preferencesStore.flushPendingPatch();
 });
@@ -897,49 +819,14 @@ function roundPercent(value: number) {
   return Number(value.toFixed(2));
 }
 
-function getLocalProgressKey(bookId: number): string {
-  return `reader:progress:${bookId}`;
-}
-
-function saveProgressToLocal(bookId: number, snapshot: ProgressSnapshot) {
-  if (typeof window === "undefined") return;
-  try {
-    // 只写 localStorage；读取端保留 sessionStorage fallback 以兼容旧版本写入的数据。
-    localStorage.setItem(getLocalProgressKey(bookId), JSON.stringify(snapshot));
-  } catch {
-    // ignore
+function waitForNextPaint() {
+  if (typeof window === "undefined") {
+    return Promise.resolve();
   }
-}
 
-function loadProgressFromLocal(bookId: number): ProgressSnapshot | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = sessionStorage.getItem(getLocalProgressKey(bookId))
-      || localStorage.getItem(getLocalProgressKey(bookId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ProgressSnapshot>;
-    if (
-      typeof parsed.chapter_index !== "number" ||
-      typeof parsed.char_offset !== "number" ||
-      typeof parsed.percent !== "number" ||
-      typeof parsed.updated_at !== "string"
-    ) {
-      return null;
-    }
-    return parsed as ProgressSnapshot;
-  } catch {
-    return null;
-  }
-}
-
-function clearProgressLocal(bookId: number) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.removeItem(getLocalProgressKey(bookId));
-    sessionStorage.removeItem(getLocalProgressKey(bookId));
-  } catch {
-    // ignore
-  }
+  return new Promise<void>((resolve) => {
+    window.requestAnimationFrame(() => resolve());
+  });
 }
 
 function mapReaderContentWidthForMobile(contentWidth: number) {
@@ -982,130 +869,6 @@ function formatChapterOrdinal(index: number) {
   return `第 ${index + 1} 章`;
 }
 
-function buildReaderChapterContentView(content: string, chapterTitle: string): ReaderChapterContentView {
-  const normalizedContent = content || "";
-  const normalizedTitle = chapterTitle.trim();
-
-  if (!normalizedContent || !normalizedTitle) {
-    return {
-      body: normalizedContent,
-      trimmedPrefixLength: 0,
-    };
-  }
-
-  let cursor = 0;
-  while (cursor < normalizedContent.length && isReaderChapterWhitespace(normalizedContent[cursor])) {
-    cursor += 1;
-  }
-
-  if (!normalizedContent.startsWith(normalizedTitle, cursor)) {
-    return {
-      body: normalizedContent,
-      trimmedPrefixLength: 0,
-    };
-  }
-
-  const bodyOffset = cursor + normalizedTitle.length;
-  if (bodyOffset < normalizedContent.length && !isReaderChapterWhitespace(normalizedContent[bodyOffset])) {
-    return {
-      body: normalizedContent,
-      trimmedPrefixLength: 0,
-    };
-  }
-
-  let bodyStart = bodyOffset;
-  while (bodyStart < normalizedContent.length && isReaderChapterWhitespace(normalizedContent[bodyStart])) {
-    bodyStart += 1;
-  }
-
-  return {
-    body: normalizedContent.slice(bodyStart),
-    trimmedPrefixLength: bodyStart,
-  };
-}
-
-function buildReaderParagraphs(content: string) {
-  if (!content) {
-    return [];
-  }
-
-  const paragraphs = content
-    .replace(/\r\n?/g, "\n")
-    .split(/\n+/)
-    .map((paragraph) => paragraph.replace(/^[\s\u3000]+/u, "").trim())
-    .filter((paragraph) => paragraph.length > 0);
-
-  return paragraphs.length > 0 ? paragraphs : [content.trim()];
-}
-
-function buildReaderContentBlocks(content: string): ReaderContentBlock[] {
-  if (!content) {
-    return [];
-  }
-
-  const blocks: ReaderContentBlock[] = [];
-  let segmentStart = 0;
-
-  for (const match of content.matchAll(READER_IMAGE_TAG_PATTERN)) {
-    const imageTag = match[0];
-    const imageIndex = match.index ?? -1;
-
-    if (imageIndex < 0) {
-      continue;
-    }
-
-    appendReaderParagraphBlocks(blocks, content.slice(segmentStart, imageIndex));
-
-    const imageBlock = buildReaderImageBlock(imageTag);
-    if (imageBlock) {
-      blocks.push(imageBlock);
-    } else {
-      appendReaderParagraphBlocks(blocks, imageTag);
-    }
-
-    segmentStart = imageIndex + imageTag.length;
-  }
-
-  appendReaderParagraphBlocks(blocks, content.slice(segmentStart));
-  return blocks;
-}
-
-function appendReaderParagraphBlocks(blocks: ReaderContentBlock[], content: string) {
-  for (const paragraph of buildReaderParagraphs(content)) {
-    blocks.push({
-      type: "paragraph",
-      content: paragraph,
-    });
-  }
-}
-
-function buildReaderImageBlock(tag: string): ReaderImageBlock | null {
-  const rawSrc = extractReaderHtmlAttribute(tag, "src")?.trim() || "";
-  if (!rawSrc) {
-    return null;
-  }
-
-  return {
-    type: "image",
-    src: resolveApiAssetUrl(rawSrc) ?? rawSrc,
-    alt: extractReaderHtmlAttribute(tag, "alt")?.trim() || "",
-  };
-}
-
-function extractReaderHtmlAttribute(tag: string, attributeName: string) {
-  const attributePattern = new RegExp(
-    `${attributeName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
-    "iu",
-  );
-  const match = attributePattern.exec(tag);
-
-  return match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
-}
-
-function isReaderChapterWhitespace(character: string) {
-  return /\s/.test(character) || character === "\uFEFF";
-}
-
 function syncViewportState() {
   if (typeof window === "undefined") {
     return;
@@ -1123,141 +886,102 @@ function syncViewportState() {
   }
 }
 
-function handleCatalogScroll(event: Event) {
-  const target = event.target as HTMLElement;
-  catalogScrollTop.value = target.scrollTop;
-  catalogListHeight.value = target.clientHeight;
+function getSessionOffsetForCurrentChapter() {
+  const snapshot = sessionProgress.value;
+  return snapshot && snapshot.chapter_index === currentChapterIndex.value ? snapshot.char_offset : null;
+}
+
+/** 排版/视口变化后把指定偏移滚回焦点线；新任务会取消旧任务。 */
+async function restoreLayoutAnchor(offset: number, waitForFonts = false) {
+  const token = ++layoutRestoreToken;
+  suppressScrollTrackingUntil = Date.now() + PROGRAMMATIC_SCROLL_SUPPRESS_MS;
+  await nextTick();
+
+  if (waitForFonts && typeof document !== "undefined" && document.fonts) {
+    await waitForNextPaint();
+    await document.fonts.ready;
+  }
+
+  if (token !== layoutRestoreToken || !currentChapter.value) {
+    return;
+  }
+
+  suppressScrollTrackingUntil = Date.now() + PROGRAMMATIC_SCROLL_SUPPRESS_MS;
+  await scrollToCharOffset(offset);
+}
+
+/** 正文字体（如 CDN 上的霞鹜文楷）晚于定位加载完成时，若用户还没滚动则重新定位一次。 */
+function scheduleFontSettleRestore(offset: number, requestId: number) {
+  if (typeof document === "undefined" || !document.fonts || document.fonts.status === "loaded") {
+    return;
+  }
+
+  void document.fonts.ready.then(() => {
+    if (!userScrolledSinceRestore && chapterRequestGuard.isCurrent(requestId)) {
+      void restoreLayoutAnchor(offset);
+    }
+  });
 }
 
 function handleWindowResize() {
+  const previousWidth = viewportWidth.value;
   syncViewportState();
+
+  // 只关心宽度变化（旋转屏幕、调整窗口）；移动端地址栏伸缩只改高度，不做处理。
+  if (viewportWidth.value === previousWidth || loading.value || chapterLoading.value || !currentChapter.value) {
+    return;
+  }
+
+  // 以变化前最后一次测得的进度为锚点，等尺寸稳定后恢复。
+  if (resizeAnchorOffset === null) {
+    resizeAnchorOffset = getSessionOffsetForCurrentChapter();
+  }
+  suppressScrollTrackingUntil = Date.now() + PROGRAMMATIC_SCROLL_SUPPRESS_MS;
+
+  if (resizeTimer !== null) {
+    clearTimeout(resizeTimer);
+  }
+  resizeTimer = setTimeout(() => {
+    resizeTimer = null;
+    const offset = resizeAnchorOffset;
+    resizeAnchorOffset = null;
+    if (offset !== null) {
+      void restoreLayoutAnchor(offset);
+    }
+  }, RESIZE_SETTLE_MS);
 }
 
 function openDrawer(view: ReaderDrawerView) {
   activeDrawer.value = view;
   mobileChromeVisible.value = true;
-
-  if (view === "catalog") {
-    // 在下个 tick 主动测量目录列表高度，帮助虚拟列表第一次就正确计算窗口
-    void nextTick().then(() => {
-      const catalogList = catalogListRef.value;
-      if (catalogList && catalogListHeight.value <= 0) {
-        catalogListHeight.value = catalogList.clientHeight;
-      }
-    });
-  }
-}
-
-function setCatalogItemRef(chapterIndex: number, element: Element | ComponentPublicInstance | null) {
-  const resolvedElement = element instanceof HTMLElement
-    ? element
-    : element && "$el" in element && element.$el instanceof HTMLElement
-      ? element.$el
-      : null;
-
-  if (resolvedElement) {
-    catalogItemRefs.set(chapterIndex, resolvedElement);
-    return;
-  }
-
-  catalogItemRefs.delete(chapterIndex);
-}
-
-function waitForNextPaint() {
-  if (typeof window === "undefined") {
-    return Promise.resolve();
-  }
-
-  return new Promise<void>((resolve) => {
-    window.requestAnimationFrame(() => resolve());
-  });
-}
-
-async function scheduleCatalogAutoScroll() {
-  const taskToken = ++catalogScrollToken;
-
-  // 等抽屉动画完成（CSS transition 280ms）
-  await new Promise((resolve) => setTimeout(resolve, 350));
-  await nextTick();
-  await waitForNextPaint();
-
-  if (taskToken !== catalogScrollToken || activeDrawer.value !== "catalog") {
-    return;
-  }
-
-  await scrollCatalogToCurrentChapter();
 }
 
 async function scrollCatalogToCurrentChapter() {
-  const catalogList = catalogListRef.value;
-  if (!catalogList) {
-    return;
-  }
-
-  const targetIndex = currentChapterIndex.value;
-  const targetTop = targetIndex * CATALOG_ITEM_ESTIMATED_HEIGHT;
-
-  // 获取列表可视高度：优先用实际测量值，兜底用估计值
-  let listHeight = catalogList.clientHeight;
-  if (!listHeight) {
-    const drawerPanel = catalogList.closest(".reader-drawer__panel") as HTMLElement | null;
-    if (drawerPanel) {
-      listHeight = Math.max(0, drawerPanel.clientHeight - 240);
-    }
-  }
-  listHeight = listHeight || catalogListHeight.value || 400;
-
-  const desiredScrollTop = Math.max(
-    0,
-    targetTop - listHeight / 2 + CATALOG_ITEM_ESTIMATED_HEIGHT / 2,
-  );
-
-  // 第一步：直接设置 scrollTop，触发虚拟列表渲染正确窗口
-  // 不依赖 catalogItemRefs，因为第一次打开时 ref callback 可能还没执行完
-  catalogList.scrollTop = desiredScrollTop;
-
-  // 第二步：等待 DOM 稳定 + Vue ref callback 填充 catalogItemRefs
+  // 抽屉 v-if 挂载后容器即可测量（过渡动画只改 transform，不影响布局），无需等待动画结束。
   await nextTick();
-  await waitForNextPaint();
-  await new Promise((resolve) => setTimeout(resolve, 80));
-
-  let element = catalogItemRefs.get(targetIndex);
-  if (element) {
-    element.scrollIntoView({ block: "center", inline: "nearest", behavior: "auto" });
+  if (activeDrawer.value !== "catalog") {
     return;
   }
-
-  // 第三步：如果还没找到，再等待并重试（虚拟列表可能刚完成重渲染）
-  await new Promise((resolve) => setTimeout(resolve, 120));
-  element = catalogItemRefs.get(targetIndex);
-  if (element) {
-    element.scrollIntoView({ block: "center", inline: "nearest", behavior: "auto" });
-    return;
-  }
-
-  // 第四步：最终兜底——直接 scrollTop 微调，确保目标章节在可视区域内
-  catalogList.scrollTop = Math.max(0, targetTop - listHeight / 3);
+  scrollCatalogToIndex(currentChapterIndex.value);
 }
 
-function handleReadingSurfaceTap() {
+function handleReadingSurfaceTap(event: MouseEvent) {
   if (!isCompactViewport.value || activeDrawer.value) {
     return;
   }
 
+  // 点击翻页：左/右三分之一翻上/下一屏（保留一点重叠便于接续），中间区域仍切换工具栏。
+  if (tapPagingEnabled.value && typeof window !== "undefined") {
+    const zone = event.clientX / Math.max(window.innerWidth, 1);
+    if (zone < 1 / 3 || zone > 2 / 3) {
+      const direction = zone < 1 / 3 ? -1 : 1;
+      mobileChromeVisible.value = false;
+      window.scrollBy({ top: direction * Math.max(window.innerHeight - 96, 120), behavior: "smooth" });
+      return;
+    }
+  }
+
   mobileChromeVisible.value = !mobileChromeVisible.value;
-}
-
-function toProgressSnapshot(source: Pick<ReadingProgress, "chapter_index" | "char_offset" | "percent" | "updated_at">): ProgressSnapshot {
-  return {
-    chapter_index: source.chapter_index,
-    char_offset: source.char_offset,
-    percent: source.percent,
-    updated_at: source.updated_at,
-  };
-}
-
-function getProgressKey(snapshot: Pick<ProgressSnapshot, "chapter_index" | "char_offset">) {
-  return `${props.bookId}:${snapshot.chapter_index}:${snapshot.char_offset}`;
 }
 
 function buildProgressSnapshotForPosition(
@@ -1280,149 +1004,28 @@ function buildProgressSnapshotForPosition(
   };
 }
 
-function clearScheduledProgressSync() {
-  if (!progressSaveTimer) {
-    return;
-  }
-
-  clearTimeout(progressSaveTimer);
-  progressSaveTimer = null;
-}
-
-function scheduleProgressSync() {
-  if (typeof window === "undefined" || !currentChapter.value) {
-    return;
-  }
-
-  if (syncState.value !== "syncing") {
-    syncState.value = "pending";
-  }
-
-  if (progressSaveTimer) {
-    return;
-  }
-
-  progressSaveTimer = window.setTimeout(() => {
-    progressSaveTimer = null;
-    void flushProgress("throttled");
-  }, PROGRESS_THROTTLE_MS);
-}
-
-function getViewportCharOffset() {
-  if (typeof window === "undefined" || !contentRef.value || !currentChapter.value) {
-    return 0;
-  }
-
-  const chapterLength = currentChapter.value.content.length;
-  if (chapterLength <= 0) {
-    return 0;
-  }
-
-  const renderedLength = currentChapterBody.value.length;
-  if (renderedLength <= 0) {
-    return clamp(currentChapterTrimmedPrefixLength.value, 0, chapterLength);
-  }
-
-  // 分批渲染时按已挂载部分的可测量长度换算，全量挂载时与原逻辑一致。
-  const measurableLength = getMeasurableRenderedLength();
-
-  const rect = contentRef.value.getBoundingClientRect();
-  const elementTop = rect.top + window.scrollY;
-  const scrollableHeight = Math.max(contentRef.value.scrollHeight - window.innerHeight * 0.58, 1);
-  const focusY = window.scrollY + Math.min(window.innerHeight * 0.32, 220);
-  const ratio = clamp((focusY - elementTop) / scrollableHeight, 0, 1);
-  const renderedOffset = Math.round(measurableLength * ratio);
-
-  return clamp(currentChapterTrimmedPrefixLength.value + renderedOffset, 0, chapterLength);
-}
-
-function captureCurrentProgressSnapshot() {
+/** 测量当前视口进度；DOM 不可测时返回 null（不能当作 0，否则会把进度写回章首）。 */
+function captureCurrentProgressSnapshot(): ProgressSnapshot | null {
   if (!currentChapter.value) {
+    return null;
+  }
+
+  const offset = measureViewportCharOffset();
+  if (offset === null) {
     return null;
   }
 
   return buildProgressSnapshotForPosition(
     currentChapterIndex.value,
-    getViewportCharOffset(),
+    offset,
     currentChapter.value.content.length,
   );
 }
 
 function syncSessionProgressFromViewport() {
   const snapshot = captureCurrentProgressSnapshot();
-  if (!snapshot) {
-    return;
-  }
-
-  hasMeaningfulReadingActivity.value = true;
-  sessionProgress.value = snapshot;
-  schedulePersistLocalSnapshot(snapshot);
-  scheduleProgressSync();
-}
-
-// 滚动停止 300ms 后才写 localStorage：滚动期间只更新内存态，避免每帧写存储。
-function schedulePersistLocalSnapshot(snapshot: ProgressSnapshot) {
-  if (typeof window === "undefined") {
-    return;
-  }
-  if (persistLocalTimer !== null) {
-    window.clearTimeout(persistLocalTimer);
-  }
-  persistLocalTimer = window.setTimeout(() => {
-    persistLocalTimer = null;
-    saveProgressToLocal(props.bookId, snapshot);
-  }, PERSIST_LOCAL_DEBOUNCE_MS);
-}
-
-async function restoreScrollForCharOffset(charOffset: number, smoothScroll = false) {
-  // 分批渲染场景下，先确保目标位置所在的块已挂载，再计算滚动位置。
-  ensureBlocksMountedForCharOffset(charOffset);
-
-  // 多轮重试，确保 DOM 和字体渲染完成后再计算 scroll 位置
-  let attempts = 0;
-  const maxAttempts = 5;
-
-  while (attempts < maxAttempts) {
-    await nextTick();
-
-    if (!contentRef.value) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      attempts++;
-      continue;
-    }
-
-    if (typeof window === "undefined" || !currentChapter.value) {
-      return;
-    }
-
-    const renderedLength = currentChapterBody.value.length;
-    if (renderedLength <= 0) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      attempts++;
-      continue;
-    }
-
-    const measurableLength = getMeasurableRenderedLength();
-    const adjustedCharOffset = clamp(
-      charOffset - currentChapterTrimmedPrefixLength.value,
-      0,
-      renderedLength,
-    );
-    const ratio = clamp(measurableLength > 0 ? adjustedCharOffset / measurableLength : 0, 0, 1);
-    const rect = contentRef.value.getBoundingClientRect();
-    const elementTop = rect.top + window.scrollY;
-    const scrollableHeight = Math.max(
-      contentRef.value.scrollHeight - window.innerHeight * 0.58,
-      0,
-    );
-    const targetTop = Math.max(0, elementTop - READER_SCROLL_ANCHOR + scrollableHeight * ratio);
-
-    suppressScrollTrackingUntil = Date.now() + (smoothScroll ? 900 : 420);
-    window.scrollTo({
-      top: targetTop,
-      behavior: smoothScroll ? "smooth" : "auto",
-    });
-    return;
+  if (snapshot) {
+    recordSnapshot(snapshot);
   }
 }
 
@@ -1446,36 +1049,81 @@ async function loadBookDetailSafely(bookId: number) {
   }
 }
 
+function fetchChapterContent(index: number) {
+  const cached = chapterContentCache.get(index);
+  if (cached) {
+    // 命中后移到末尾，保持 LRU 顺序。
+    chapterContentCache.delete(index);
+    chapterContentCache.set(index, cached);
+    return cached;
+  }
+
+  const pending = booksApi.chapterContent(props.bookId, index);
+  chapterContentCache.set(index, pending);
+  pending.catch(() => {
+    if (chapterContentCache.get(index) === pending) {
+      chapterContentCache.delete(index);
+    }
+  });
+
+  while (chapterContentCache.size > CHAPTER_CACHE_LIMIT) {
+    const oldestKey = chapterContentCache.keys().next().value;
+    if (oldestKey === undefined) {
+      break;
+    }
+    chapterContentCache.delete(oldestKey);
+  }
+
+  return pending;
+}
+
+/** 空闲时预取下一章，切章时直接命中缓存。 */
+function prefetchNextChapter(index: number) {
+  if (typeof window === "undefined" || index + 1 >= chapters.value.length) {
+    return;
+  }
+
+  const bookId = props.bookId;
+  const run = () => {
+    if (bookId !== props.bookId) {
+      return;
+    }
+    void fetchChapterContent(index + 1).catch(() => {
+      // 预取失败静默，真正打开时会重新请求并展示错误。
+    });
+  };
+
+  if ("requestIdleCallback" in window) {
+    window.requestIdleCallback(run, { timeout: 2000 });
+  } else {
+    setTimeout(run, 800);
+  }
+}
+
 async function loadReader() {
   const loadId = readerLoadGuard.next();
   // 新一轮加载使进行中的切章请求失效，避免旧章节内容覆盖新书籍状态。
   chapterRequestGuard.invalidate();
+  chapterContentCache.clear();
   loading.value = true;
   pageError.value = null;
   chapterError.value = null;
   activeDrawer.value = null;
   mobileChromeVisible.value = !isCompactViewport.value;
   bookTitle.value = "";
-  sessionProgress.value = null;
-  hasMeaningfulReadingActivity.value = false;
-  syncState.value = "idle";
-  clearScheduledProgressSync();
+  resetProgressSync();
+
+  const bookId = props.bookId;
 
   try {
-    // 优先从缓存读取章节列表，避免网络慢时重复等待
-    const cachedChapters = booksCacheStore.getChapters(props.bookId);
-    const cachedBookDetail = booksCacheStore.getBookDetail(props.bookId);
-
-    const bookDetailPromise = loadBookDetailSafely(props.bookId);
-    const progressPromise = loadProgressSafely(props.bookId);
-    const chaptersPromise = cachedChapters
-      ? Promise.resolve(cachedChapters)
-      : booksApi.chapters(props.bookId);
+    // 优先从缓存读取章节列表与书籍信息，避免网络慢时重复等待
+    const cachedChapters = booksCacheStore.getChapters(bookId);
+    const cachedBookDetail = booksCacheStore.getBookDetail(bookId);
 
     const [bookDetail, chapterList, latestProgress] = await Promise.all([
-      bookDetailPromise,
-      chaptersPromise,
-      progressPromise,
+      cachedBookDetail ? Promise.resolve(cachedBookDetail) : loadBookDetailSafely(bookId),
+      cachedChapters ? Promise.resolve(cachedChapters) : booksApi.chapters(bookId),
+      loadProgressSafely(bookId),
     ]);
 
     if (!readerLoadGuard.isCurrent(loadId)) {
@@ -1483,48 +1131,23 @@ async function loadReader() {
       return;
     }
 
-    bookTitle.value = bookDetail?.title || cachedBookDetail?.title || "";
+    bookTitle.value = bookDetail?.title || "";
     chapters.value = chapterList;
 
-    // 合并后端进度和本地备份
-    const localProgress = loadProgressFromLocal(props.bookId);
-
-    // 智能选择最优进度：
-    // 1. 如果 URL 带 chapterIndex（从书架/详情页跳转过来），优先信任后端进度，
-    //    因为后端是持久化源，localStorage 可能因竞态或 contentRef 不可用时保存了 0
-    // 2. 如果是直接打开阅读页（无 chapterIndex），优先用 localStorage（最新设备状态）
-    const routeState = getRouteChapterState();
-    const shouldUseRouteChapter = routeState.provided && routeState.valid;
-
-    let mergedProgress: ProgressSnapshot | null = null;
-    if (shouldUseRouteChapter && latestProgress) {
-      // 从书架/详情页跳转：后端优先，但 local 若更新则兜底
-      const serverSnapshot = toProgressSnapshot(latestProgress);
-      if (localProgress && localProgress.chapter_index === serverSnapshot.chapter_index) {
-        // 同一章节：如果 local 的 char_offset 为 0 但 server 有值，说明 local 可能是在
-        // 导航瞬间 contentRef 不可用时保存的，此时应信任 server
-        mergedProgress =
-          localProgress.char_offset === 0 && serverSnapshot.char_offset > 0
-            ? serverSnapshot
-            : localProgress;
-      } else {
-        mergedProgress = serverSnapshot;
-      }
-    } else {
-      mergedProgress = localProgress || (latestProgress ? toProgressSnapshot(latestProgress) : null);
-    }
-
-    progress.value = mergedProgress;
-    lastSavedProgressKey = mergedProgress ? getProgressKey(mergedProgress) : "";
+    // 合并云端进度与本地备份：与后端 last-write-wins 一致，取 updated_at 较新的一份。
+    // 本地备份只在未成功同步时存在，因此通常代表本设备最新状态；其他设备读得更晚时云端胜出。
+    const serverProgress = latestProgress ? toProgressSnapshot(latestProgress) : null;
+    const mergedProgress = pickNewestProgress(serverProgress, loadProgressFromLocal(bookId));
+    resetProgressSync(mergedProgress);
 
     // 如果使用了缓存，后台静默刷新最新数据
     if (cachedChapters) {
-      void booksApi.chapters(props.bookId).then((fresh) => {
+      void booksApi.chapters(bookId).then((fresh) => {
         if (!readerLoadGuard.isCurrent(loadId)) {
           return;
         }
         chapters.value = fresh;
-        booksCacheStore.set(props.bookId, { chapters: fresh });
+        booksCacheStore.set(bookId, { chapters: fresh });
       }).catch(() => {
         // 静默失败，保持缓存数据
       });
@@ -1536,15 +1159,16 @@ async function loadReader() {
       return;
     }
 
+    // URL 带 chapterIndex（从书架/详情页跳转）时打开该章；否则打开合并进度所在章。
+    const routeState = getRouteChapterState();
+    const shouldUseRouteChapter = routeState.provided && routeState.valid;
     const requestedIndex = shouldUseRouteChapter
       ? routeState.value
       : mergedProgress?.chapter_index ?? 0;
     const normalizedIndex = normalizeChapterIndex(requestedIndex);
-    const restoreCharOffset = shouldUseRouteChapter
-      ? (mergedProgress?.chapter_index === routeState.value ? mergedProgress.char_offset : 0)
-      : mergedProgress?.chapter_index === normalizedIndex
-        ? mergedProgress.char_offset
-        : 0;
+    const restoreCharOffset = mergedProgress?.chapter_index === normalizedIndex
+      ? mergedProgress.char_offset
+      : 0;
     const shouldSyncRoute = routeState.provided
       ? !routeState.valid || normalizedIndex !== routeState.value
       : normalizedIndex !== 0;
@@ -1564,8 +1188,7 @@ async function loadReader() {
     }
     bookTitle.value = "";
     chapters.value = [];
-    progress.value = null;
-    sessionProgress.value = null;
+    resetProgressSync();
     currentChapter.value = null;
     pageError.value = getErrorMessage(error);
   } finally {
@@ -1573,97 +1196,6 @@ async function loadReader() {
       loading.value = false;
     }
   }
-}
-
-async function flushProgress(
-  _reason: string,
-  options: {
-    snapshot?: ProgressSnapshot | null;
-    keepalive?: boolean;
-    force?: boolean;
-  } = {},
-) {
-  const snapshot = options.snapshot ?? sessionProgress.value ?? captureCurrentProgressSnapshot();
-  if (!snapshot) {
-    return;
-  }
-
-  sessionProgress.value = snapshot;
-  const snapshotKey = getProgressKey(snapshot);
-
-  if (!options.force && snapshotKey === lastSavedProgressKey) {
-    if (syncState.value !== "error") {
-      syncState.value = "idle";
-    }
-    return;
-  }
-
-  clearScheduledProgressSync();
-
-  if (options.keepalive) {
-    attemptKeepaliveProgressSave(snapshot);
-    return;
-  }
-
-  if (saveInFlight) {
-    queuedSnapshot = snapshot;
-    return;
-  }
-
-  saveInFlight = true;
-  syncState.value = "syncing";
-
-  try {
-    const saved = await booksApi.saveProgress(props.bookId, snapshot);
-    progress.value = saved;
-    sessionProgress.value = toProgressSnapshot(saved);
-    lastSavedProgressKey = getProgressKey(saved);
-    syncState.value = "idle";
-    clearProgressLocal(props.bookId);
-  } catch {
-    syncState.value = "error";
-  } finally {
-    saveInFlight = false;
-
-    if (queuedSnapshot) {
-      const nextSnapshot = queuedSnapshot;
-      queuedSnapshot = null;
-
-      if (getProgressKey(nextSnapshot) !== lastSavedProgressKey) {
-        void flushProgress("queued", {
-          snapshot: nextSnapshot,
-          force: true,
-        });
-      }
-    }
-  }
-}
-
-function attemptKeepaliveProgressSave(snapshot: ProgressSnapshot) {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  const snapshotKey = getProgressKey(snapshot);
-  if (snapshotKey === lastSavedProgressKey) {
-    return;
-  }
-
-  const token = authTokenStorage.get();
-  const headers = new Headers({
-    "Content-Type": "application/json",
-  });
-
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-
-  void fetch(buildApiUrl(`/api/books/${props.bookId}/progress`), {
-    method: "PUT",
-    headers,
-    body: JSON.stringify(snapshot),
-    keepalive: true,
-  });
 }
 
 async function openChapter(
@@ -1686,7 +1218,7 @@ async function openChapter(
   chapterError.value = null;
 
   try {
-    const content = await booksApi.chapterContent(props.bookId, normalizedIndex);
+    const content = await fetchChapterContent(normalizedIndex);
     if (!chapterRequestGuard.isCurrent(requestId)) {
       // 期间已发起更新的切章请求，丢弃这个过期响应。
       return;
@@ -1713,9 +1245,17 @@ async function openChapter(
           chapterIndex: normalizedIndex,
         },
       });
+      if (!chapterRequestGuard.isCurrent(requestId)) {
+        return;
+      }
     }
 
-    await restoreScrollForCharOffset(restoreCharOffset, !!options.smoothScroll);
+    userScrolledSinceRestore = false;
+    suppressScrollTrackingUntil = Date.now()
+      + (options.smoothScroll ? SMOOTH_SCROLL_SUPPRESS_MS : PROGRAMMATIC_SCROLL_SUPPRESS_MS);
+    await scrollToCharOffset(restoreCharOffset, !!options.smoothScroll);
+    scheduleFontSettleRestore(restoreCharOffset, requestId);
+    prefetchNextChapter(normalizedIndex);
 
     if (options.saveAfterOpen && sessionProgress.value) {
       hasMeaningfulReadingActivity.value = true;
@@ -1753,6 +1293,8 @@ function handleWindowScroll() {
     return;
   }
 
+  userScrolledSinceRestore = true;
+
   // rAF 合并：每帧最多做一次 DOM 测量与响应式写入，避免滚动期持续 jank。
   if (scrollRafId === null) {
     scrollRafId = window.requestAnimationFrame(() => {
@@ -1780,10 +1322,14 @@ function handlePageHide() {
 }
 
 function handleBeforeUnload() {
-  const snapshot = captureCurrentProgressSnapshot();
+  if (!hasMeaningfulReadingActivity.value) {
+    return;
+  }
+
+  const snapshot = captureCurrentProgressSnapshot() ?? sessionProgress.value;
   if (snapshot) {
     saveProgressToLocal(props.bookId, snapshot);
-    attemptKeepaliveProgressSave(snapshot);
+    void flushProgress("beforeunload", { snapshot, keepalive: true, force: true });
   }
 }
 
@@ -1796,9 +1342,8 @@ function handleVisibilityChange() {
     return;
   }
 
-  // 不覆盖 localStorage，避免与 saveSnapshotBeforeNavigate 竞态。
-  // 注意：keepalive 分支无法拿到响应结果，不会 clearProgressLocal；
-  // 本地备份会保留到下次加载时参与进度合并（见 loadReader 的合并策略），属预期行为。
+  // keepalive 请求若页面仍存活会回写同步状态并清理本地备份；
+  // 失败时本地备份保留到下次加载参与进度合并（见 loadReader）。
   void flushProgress("visibilitychange", {
     keepalive: true,
     force: true,
@@ -1837,26 +1382,18 @@ function handleNextChapter() {
 }
 
 function saveSnapshotBeforeNavigate(reason: string) {
-  // 强制同步最新视口进度，确保 snapshot 不是旧的
-  syncSessionProgressFromViewport();
-  let snapshot = sessionProgress.value ?? captureCurrentProgressSnapshot();
-
-  // 防御性处理：如果当前 snapshot 的 char_offset 为 0，但 sessionProgress 之前记录过
-  // 非零值，说明可能是 contentRef 不可用或视口计算异常导致的，应保留历史最大值
-  if (
-    snapshot &&
-    snapshot.char_offset === 0 &&
-    sessionProgress.value &&
-    sessionProgress.value.char_offset > 0 &&
-    snapshot.chapter_index === sessionProgress.value.chapter_index
-  ) {
-    snapshot = sessionProgress.value;
+  if (!hasMeaningfulReadingActivity.value) {
+    return;
   }
 
-  if (snapshot) {
-    saveProgressToLocal(props.bookId, snapshot);
-    void flushProgress(reason, { snapshot, force: true, keepalive: true });
+  const snapshot = captureCurrentProgressSnapshot() ?? sessionProgress.value;
+  if (!snapshot) {
+    return;
   }
+
+  sessionProgress.value = snapshot;
+  saveProgressToLocal(props.bookId, snapshot);
+  void flushProgress(reason, { snapshot, force: true, keepalive: true });
 }
 
 function goBack() {
@@ -2121,8 +1658,8 @@ function goToBookshelf() {
 
 .reader-stage__meta {
   margin: 2px 0 0;
-  color: var(--reader-muted);
-  font-size: 13px;
+  color: color-mix(in srgb, var(--reader-muted) 70%, var(--reader-body) 30%);
+  font-size: 14px;
   letter-spacing: 0.02em;
 }
 
@@ -2236,6 +1773,13 @@ function goToBookshelf() {
   gap: 8px;
 }
 
+.reader-drawer__summary > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
 .reader-drawer__surface {
   color: var(--reader-body);
   background: var(--reader-panel-bg);
@@ -2296,11 +1840,16 @@ function goToBookshelf() {
 }
 
 .reader-catalog__list {
-  display: grid;
-  gap: 10px;
+  display: block;
   min-height: 0;
   overflow-y: auto;
   padding-right: 12px;
+}
+
+/* 虚拟列表轨道：gap 必须与脚本中的 CATALOG_ITEM_GAP(10) 一致，padding 由脚本按窗口计算 */
+.reader-catalog__track {
+  display: grid;
+  gap: 10px;
 }
 
 .reader-catalog__list--drawer {
@@ -2359,9 +1908,10 @@ function goToBookshelf() {
 
 .reader-catalog__item {
   display: grid;
-  /* 固定高度：与 CATALOG_ITEM_ESTIMATED_HEIGHT(82) = 72 + 列表 gap(10) 严格一致，
-     虚拟滚动的窗口/padding/定位都按 82px 步长计算，高度不一致会导致内容跳动 */
+  /* 固定高度：必须与脚本中的 CATALOG_ITEM_HEIGHT(72) 严格一致，
+     虚拟滚动的窗口/padding/定位都按 72 + 10 = 82px 步长计算，高度不一致会导致内容跳动 */
   height: 72px;
+  box-sizing: border-box;
   align-content: center;
   gap: 4px;
   padding: 12px 16px;
@@ -2578,27 +2128,65 @@ function goToBookshelf() {
 
   .reader-rail {
     position: fixed;
-    top: 14px;
-    left: 14px;
+    top: 0;
+    left: 0;
+    right: 0;
     z-index: 30;
     width: auto;
+    padding: calc(env(safe-area-inset-top, 0px) + 10px) 12px 0;
     opacity: 0;
     pointer-events: none;
-    transform: translateY(-10px);
+    transform: translateY(-100%);
     transition:
       opacity 180ms ease,
-      transform 180ms ease;
+      transform 200ms ease;
+  }
+
+  /* 手机端：顶部通栏（按钮 + 当前章节名），不再以小胶囊压在标题上；实心背景，正文不透出 */
+  .reader-rail .reader-rail__panel {
+    width: 100%;
+    max-width: 460px;
+    margin: 0 auto;
+    padding: 4px 6px;
+    background: var(--reader-paper-bg);
+    backdrop-filter: none;
+    -webkit-mask-image: none;
   }
 
   .reader-rail__panel,
   .reader-rail__actions {
     flex-direction: row;
+    align-items: center;
+  }
+
+  .reader-rail__actions {
+    gap: 2px;
+  }
+
+  .reader-rail__title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    padding: 0 6px;
+    color: var(--reader-heading);
+    font-size: 14px;
+    font-weight: 600;
+    text-align: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .reader-rail--active {
     opacity: 1;
     pointer-events: auto;
     transform: translateY(0);
+  }
+
+  /* 底部进度栏实心背景，避免正文透出 */
+  .reader-float .reader-float__panel {
+    background: var(--reader-paper-bg);
+    backdrop-filter: none;
+    -webkit-mask-image: none;
   }
 }
 
@@ -2641,6 +2229,63 @@ function goToBookshelf() {
 
 .reader-drawer__panel--catalog {
   overflow: hidden;
+}
+
+.reader-drawer__panel,
+.reader-catalog__list {
+  overscroll-behavior: contain;
+}
+
+/* 设置面板：去掉深色遮罩并靠右显示，调节时能看到正文实时变化 */
+.reader-drawer--settings .reader-drawer__backdrop {
+  background: transparent;
+}
+
+.reader-drawer--settings .reader-drawer__panel {
+  left: auto;
+  right: 0;
+  border-right: none;
+  border-left: 1px solid var(--reader-panel-border);
+  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.18);
+}
+
+.reader-drawer-enter-from.reader-drawer--settings .reader-drawer__panel,
+.reader-drawer-leave-to.reader-drawer--settings .reader-drawer__panel {
+  transform: translateX(100%);
+}
+
+@media (max-width: 980px) {
+  /* 手机端设置为底部弹层，只占下半屏，焦点线附近的正文始终可见 */
+  .reader-drawer--settings .reader-drawer__panel {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: auto;
+    max-height: min(58dvh, 560px);
+    border-left: none;
+    border-top: 1px solid var(--reader-panel-border);
+    border-radius: 20px 20px 0 0;
+    box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.22);
+  }
+
+  .reader-drawer--settings .reader-drawer__surface {
+    padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .reader-drawer--settings .reader-settings {
+    gap: 10px;
+  }
+
+  .reader-drawer--settings .reader-settings__group {
+    gap: 10px;
+    padding: 12px 14px;
+  }
+
+  .reader-drawer-enter-from.reader-drawer--settings .reader-drawer__panel,
+  .reader-drawer-leave-to.reader-drawer--settings .reader-drawer__panel {
+    transform: translateY(100%);
+  }
 }
 
 .reader-drawer-enter-active,

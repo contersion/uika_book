@@ -10,7 +10,6 @@ export default {
     extend: {
       fontFamily: {
         sans: [
-          '"Plus Jakarta Sans"',
           '"Nunito"',
           '"HarmonyOS Sans SC"',
           '"MiSans"',
@@ -20,7 +19,6 @@ export default {
           'sans-serif',
         ],
         display: [
-          '"Plus Jakarta Sans"',
           '"Nunito"',
           '"HarmonyOS Sans SC"',
           '"MiSans"',

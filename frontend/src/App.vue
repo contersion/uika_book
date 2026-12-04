@@ -4,7 +4,7 @@
       <router-view />
 
       <transition name="boot-fade">
-        <div v-if="authStore.isRestoringSession" class="boot-screen" aria-live="polite">
+        <div v-if="showBootScreen" class="boot-screen" aria-live="polite">
           <div class="boot-screen__panel">
             <div class="boot-screen__avatar-wrap">
               <span class="boot-screen__orbit" aria-hidden="true" />
@@ -24,7 +24,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 
 import AppProvider from "./components/AppProvider.vue";
@@ -37,6 +37,26 @@ const route = useRoute();
 const appThemeStore = useAppThemeStore();
 const preferencesStore = usePreferencesStore();
 const appThemeClass = computed(() => `app-theme--${appThemeStore.theme}`);
+
+// 会话恢复通常很快（且有缓存用户时不会进入等待），延迟 300ms 再显示全屏启动层，避免一闪而过。
+const BOOT_SCREEN_DELAY_MS = 300;
+const showBootScreen = ref(false);
+let bootScreenTimer: ReturnType<typeof setTimeout> | undefined;
+watch(
+  () => authStore.isRestoringSession,
+  (pending) => {
+    clearTimeout(bootScreenTimer);
+    if (pending) {
+      bootScreenTimer = setTimeout(() => {
+        showBootScreen.value = true;
+      }, BOOT_SCREEN_DELAY_MS);
+    } else {
+      showBootScreen.value = false;
+    }
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => clearTimeout(bootScreenTimer));
 
 watch(
   () => preferencesStore.reader.theme,

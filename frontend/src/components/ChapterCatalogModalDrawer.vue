@@ -16,6 +16,15 @@
             <div class="chapter-catalog-panel__heading">
               <strong>目录</strong>
               <span class="chapter-catalog-panel__count">{{ chapterCountLabel }}</span>
+              <button
+                ref="closeButtonRef"
+                type="button"
+                class="catalog-drawer__close"
+                aria-label="关闭目录"
+                @click="handleShowChange(false)"
+              >
+                <X :size="20" />
+              </button>
             </div>
             <p v-if="bookTitle" class="chapter-catalog-panel__book">{{ bookTitle }}</p>
             <p class="chapter-catalog-panel__hint">
@@ -23,18 +32,20 @@
             </p>
           </div>
 
-          <div class="chapter-catalog-panel__body">
+          <div ref="listContainerRef" class="chapter-catalog-panel__body" @scroll="handleListScroll">
             <div v-if="chapters.length === 0" class="chapter-catalog-panel__empty">
               <p>当前还没有可展示的目录</p>
               <p class="chapter-catalog-panel__empty-sub">请稍后再试或重新解析目录。</p>
             </div>
 
-            <div v-else class="chapter-catalog-list">
+            <div v-else class="chapter-catalog-list" :style="listTrackStyle">
               <button
-                v-for="chapter in chapters"
+                v-for="{ item: chapter } in visibleChapters"
                 :key="`drawer-${chapter.id}`"
                 type="button"
                 class="chapter-catalog-list__item"
+                :class="{ 'chapter-catalog-list__item--current': chapter.chapter_index === currentChapterIndex }"
+                :aria-current="chapter.chapter_index === currentChapterIndex ? 'true' : undefined"
                 @click="handleChapterSelect(chapter.chapter_index)"
               >
                 <span class="chapter-catalog-list__index">
@@ -72,18 +83,20 @@
           </p>
         </div>
 
-        <div class="chapter-catalog-panel__body">
+        <div ref="listContainerRef" class="chapter-catalog-panel__body" @scroll="handleListScroll">
           <div v-if="chapters.length === 0" class="chapter-catalog-panel__empty">
             <p>当前还没有可展示的目录</p>
             <p class="chapter-catalog-panel__empty-sub">请稍后再试或重新解析目录。</p>
           </div>
 
-          <div v-else class="chapter-catalog-list">
+          <div v-else class="chapter-catalog-list" :style="listTrackStyle">
             <button
-              v-for="chapter in chapters"
+              v-for="{ item: chapter } in visibleChapters"
               :key="`modal-${chapter.id}`"
               type="button"
               class="chapter-catalog-list__item"
+              :class="{ 'chapter-catalog-list__item--current': chapter.chapter_index === currentChapterIndex }"
+              :aria-current="chapter.chapter_index === currentChapterIndex ? 'true' : undefined"
               @click="handleChapterSelect(chapter.chapter_index)"
             >
               <span class="chapter-catalog-list__index">
@@ -102,8 +115,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
-import { useMediaQuery, useWindowSize } from "@vueuse/core";
+import { computed, nextTick, ref, toRef, watch } from "vue";
+import { useEventListener, useMediaQuery, useWindowSize } from "@vueuse/core";
+import { X } from "lucide-vue-next";
 import {
   Dialog,
   DialogContent,
@@ -111,15 +125,27 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
+import { useFixedVirtualList } from "../composables/useFixedVirtualList";
 import type { BookChapter } from "../types/api";
 import { formatNumber } from "../utils/format";
 
-const props = defineProps<{
-  show: boolean;
-  bookTitle: string;
-  chapterCount: number;
-  chapters: BookChapter[];
-}>();
+// 目录项固定高度与间距，必须与下方 .chapter-catalog-list / __item 的 CSS 一致。
+const CATALOG_ITEM_HEIGHT = 70;
+const CATALOG_ITEM_GAP = 2;
+
+const props = withDefaults(
+  defineProps<{
+    show: boolean;
+    bookTitle: string;
+    chapterCount: number;
+    chapters: BookChapter[];
+    /** 当前阅读到的章节，用于高亮并在打开时滚动到该章 */
+    currentChapterIndex?: number | null;
+  }>(),
+  {
+    currentChapterIndex: null,
+  },
+);
 
 const emit = defineEmits<{
   "update:show": [value: boolean];
@@ -129,8 +155,52 @@ const emit = defineEmits<{
 const isCompactViewport = useMediaQuery("(max-width: 720px)");
 const { width: viewportWidth } = useWindowSize();
 
-const drawerWidth = computed(() => Math.min(Math.max(viewportWidth.value, 320), 420));
+// 移动端抽屉左侧留出 48px 可点击的遮罩，点击即可关闭
+const drawerWidth = computed(() => Math.max(Math.min(viewportWidth.value - 48, 420), 272));
 const chapterCountLabel = computed(() => `共 ${formatNumber(props.chapterCount)} 章`);
+const closeButtonRef = ref<HTMLButtonElement | null>(null);
+
+// 上千章的书一次性渲染全部目录会卡顿，按固定行高虚拟化。
+const {
+  containerRef: listContainerRef,
+  visibleItems: visibleChapters,
+  trackStyle: listTrackStyle,
+  onScroll: handleListScroll,
+  scrollToIndex,
+} = useFixedVirtualList(toRef(props, "chapters"), {
+  itemHeight: CATALOG_ITEM_HEIGHT,
+  gap: CATALOG_ITEM_GAP,
+});
+
+// 抽屉为自定义实现，需要自行响应 Esc（桌面端 Dialog 由 reka-ui 处理）。
+// 在 document 捕获阶段监听，焦点在任何元素上都能关闭。
+useEventListener(
+  typeof document === "undefined" ? null : document,
+  "keydown",
+  (event: KeyboardEvent) => {
+    if (event.key === "Escape" && props.show && isCompactViewport.value) {
+      event.preventDefault();
+      handleShowChange(false);
+    }
+  },
+  { capture: true },
+);
+
+// 列表容器挂载后（抽屉 v-if / Dialog Portal 均为异步挂载）滚动到当前章节并居中
+watch(listContainerRef, async (element) => {
+  if (!element || !props.show) {
+    return;
+  }
+  // 抽屉打开后把焦点移入面板（关闭按钮），键盘与读屏用户可直接操作
+  if (isCompactViewport.value) {
+    closeButtonRef.value?.focus({ preventScroll: true });
+  }
+  if (props.currentChapterIndex === null || props.currentChapterIndex < 0) {
+    return;
+  }
+  await nextTick();
+  scrollToIndex(props.currentChapterIndex);
+});
 
 function handleShowChange(value: boolean) {
   emit("update:show", value);
@@ -286,7 +356,7 @@ function formatChapterOrdinal(index: number) {
   opacity: 0.85;
 }
 
-/* 章节条目：简洁行，hover 高亮 */
+/* 章节条目：简洁行，hover 高亮。gap / height 与脚本 CATALOG_ITEM_GAP / CATALOG_ITEM_HEIGHT 一致 */
 .chapter-catalog-list {
   display: grid;
   gap: 2px;
@@ -294,7 +364,10 @@ function formatChapterOrdinal(index: number) {
 
 .chapter-catalog-list__item {
   width: 100%;
+  height: 70px;
+  box-sizing: border-box;
   display: grid;
+  align-content: center;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
     "index meta"
@@ -322,6 +395,37 @@ function formatChapterOrdinal(index: number) {
 .chapter-catalog-list__item:focus-visible {
   outline: 2px solid var(--primary-color);
   outline-offset: 1px;
+}
+
+.chapter-catalog-list__item--current {
+  border-color: color-mix(in srgb, var(--primary-color) 32%, transparent);
+  background: color-mix(in srgb, var(--primary-color) 12%, transparent);
+}
+
+.chapter-catalog-list__item--current .chapter-catalog-list__index {
+  color: var(--primary-color);
+  font-weight: 700;
+}
+
+.chapter-catalog-list__item--current .chapter-catalog-list__index::after {
+  content: " · 上次读到";
+}
+
+.catalog-drawer__close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-color-soft);
+  border-radius: 999px;
+  background: var(--surface-panel-soft-bg);
+  color: var(--text-primary);
+  cursor: pointer;
 }
 
 .chapter-catalog-list__index {

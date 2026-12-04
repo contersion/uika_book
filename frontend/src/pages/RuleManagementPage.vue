@@ -71,7 +71,7 @@
                 <span class="rule-item__time">{{ formatDateTime(rule.updated_at) }}</span>
               </div>
 
-              <code class="rule-code-block">{{ rule.regex_pattern }}</code>
+              <code class="rule-code-block rule-code-block--wrap">{{ rule.regex_pattern }}</code>
 
               <div class="rule-item__meta">
                 <span class="rule-item__flags">Flags：{{ rule.flags || "无 flags" }}</span>
@@ -83,7 +83,7 @@
                 :class="{ 'rule-item__actions--stack': isMobileViewport }"
               >
                 <Button size="sm" variant="outline" @click="loadRuleIntoTest(rule)">带入测试</Button>
-                <Button size="sm" variant="ghost" @click="loadRuleIntoApply(rule)">应用到书</Button>
+                <Button size="sm" variant="outline" @click="loadRuleIntoApply(rule)">应用到书</Button>
                 <Button
                   size="sm"
                   :variant="rule.is_default ? 'default' : 'outline'"
@@ -95,7 +95,7 @@
                 <Button
                   v-if="!rule.is_builtin"
                   size="sm"
-                  variant="ghost"
+                  variant="outline"
                   @click="openEditModal(rule)"
                 >
                   编辑
@@ -103,7 +103,7 @@
                 <Button
                   v-if="!rule.is_builtin"
                   size="sm"
-                  variant="ghost"
+                  variant="outline"
                   class="rule-action--danger"
                   @click="confirmDelete(rule)"
                 >
@@ -1282,6 +1282,13 @@ onMounted(() => {
 }
 
 .rule-action--danger {
+  border-color: color-mix(in srgb, var(--alert-destructive-text) 45%, transparent);
+  color: var(--alert-destructive-text);
+}
+
+.rule-action--danger:hover {
+  border-color: var(--alert-destructive-text);
+  background: var(--alert-destructive-bg);
   color: var(--alert-destructive-text);
 }
 
@@ -1317,6 +1324,13 @@ onMounted(() => {
   overflow-x: auto;
   overflow-y: hidden;
   box-sizing: border-box;
+}
+
+/* 规则卡片里的长正则换行展示，避免手机上只能横向滑动查看 */
+.rule-code-block--wrap {
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-x: hidden;
 }
 
 /* 测试 / 应用双栏布局 */

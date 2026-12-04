@@ -1,4 +1,5 @@
 import { defineStore } from "pinia";
+import { markRaw } from "vue";
 import type { BookChapter, BookDetail } from "../types/api";
 
 interface CachedBookData {
@@ -29,11 +30,12 @@ export const useBooksCacheStore = defineStore("booksCache", {
 
     set(bookId: number, data: Partial<CachedBookData>) {
       const existing = this.cache.get(bookId);
-      this.cache.set(bookId, {
+      // markRaw：缓存数据只整体读写，避免 Pinia 对上千章目录做深层响应式代理。
+      this.cache.set(bookId, markRaw({
         bookDetail: data.bookDetail ?? existing?.bookDetail ?? null,
         chapters: data.chapters ?? existing?.chapters ?? null,
         fetchedAt: Date.now(),
-      });
+      }));
     },
 
     getChapters(bookId: number): BookChapter[] | null {

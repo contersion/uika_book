@@ -4,7 +4,6 @@
   /* 二次元角色印象风（Uika Starry Edition）双轨字体：
      全局 UI 采用圆润现代无衬线字体，阅读正文由 --reader-font-family 独立控制（默认霞鹜文楷） */
   --font-sans:
-    "Plus Jakarta Sans",
     "Nunito",
     "HarmonyOS Sans SC",
     "MiSans",
@@ -13,7 +12,6 @@
     "Microsoft YaHei",
     sans-serif;
   --font-display:
-    "Plus Jakarta Sans",
     "Nunito",
     "HarmonyOS Sans SC",
     "MiSans",
@@ -298,10 +296,26 @@ body {
 
 html {
   /* 兜底背景色：必须单独设置，不能和 #app 共用选择器，
-     避免 background: inherit 在根元素上被解析为透明 */
+     避免 background: inherit 在根元素上被解析为透明。
+     按 html[data-theme] 切换（index.html 首帧脚本 + stores/app-theme.ts 设置），
+     与 theme-color 一致，避免浅色主题下安全区域/过度滚动露出深色。 */
   background-color: #0D0B14;
   min-height: 100%;
   min-height: 100dvh;
+}
+
+html[data-theme="light"] {
+  background-color: #F8F6FF;
+}
+
+/* 始终预留滚动条槽，锁定滚动时页面不会横向跳动（进而触发正文重排） */
+html {
+  scrollbar-gutter: stable;
+}
+
+/* 阅读页抽屉打开时锁定页面滚动（ReaderPage 切换该类） */
+html.reader-scroll-locked {
+  overflow: hidden;
 }
 
 body {

@@ -3,8 +3,10 @@
     <div class="book-detail-page__container">
       <!-- Topbar -->
       <div class="book-detail-page__topbar">
-        <Button variant="outline" size="sm" @click="goBack">返回书架</Button>
-        <span class="book-detail-page__crumb">Book ID: {{ bookId }}</span>
+        <Button variant="ghost" size="sm" class="book-detail-page__back" @click="goBack">
+          <ArrowLeft :size="16" />
+          返回书架
+        </Button>
       </div>
 
       <!-- Loading -->
@@ -54,32 +56,33 @@
             :cover-url="book.cover_url"
           />
 
-          <div class="detail-hero__body">
+          <div class="detail-hero__head">
             <div class="detail-hero__eyebrow">✦ Book Detail</div>
             <h1 class="detail-hero__title">{{ book.title }}</h1>
             <p class="detail-hero__author">{{ book.author || "作者未填写" }}</p>
+          </div>
+
+          <div class="detail-hero__body">
             <p class="detail-hero__description">
               {{ book.description || "这本书还没有补充简介，你可以先查看目录、继续阅读，或切换目录规则后重新解析。" }}
             </p>
 
             <div class="detail-hero__tags">
-              <Badge variant="secondary">总章节 {{ formatNumber(book.total_chapters) }}</Badge>
-              <Badge variant="secondary">总字数 {{ formatWordCount(book.total_words) }}</Badge>
-              <Badge variant="secondary">当前规则 {{ currentRuleName }}</Badge>
-              <Badge variant="secondary">{{ progressTagLabel }}</Badge>
-              <Badge variant="secondary">{{ progressPercentLabel }}</Badge>
+              <Badge variant="secondary">{{ formatNumber(book.total_chapters) }} 章</Badge>
+              <Badge variant="secondary">{{ formatWordCount(book.total_words) }}</Badge>
+              <Badge variant="secondary">规则 · {{ currentRuleName }}</Badge>
             </div>
 
             <div class="detail-hero__progress">
-              <ProgressBar :percent="progressPercentValue" />
               <div class="detail-hero__progress-text">
-                <span>{{ progressTagLabel }}</span>
-                <span>{{ progressPercentLabel }}</span>
+                <span class="detail-hero__progress-label">{{ progressTagLabel }}</span>
+                <strong>{{ progressPercentShort }}</strong>
               </div>
+              <ProgressBar :percent="progressPercentValue" />
             </div>
 
-            <div class="detail-hero__actions">
-              <Button size="lg" :disabled="readingPending" @click="handleReadAction">
+            <div ref="heroActionsRef" class="detail-hero__actions">
+              <Button size="lg" class="detail-hero__primary" :disabled="readingPending" @click="handleReadAction">
                 {{ readActionLabel }}
               </Button>
               <Button variant="outline" size="lg" @click="openCatalog">查看目录</Button>
@@ -87,6 +90,16 @@
             </div>
           </div>
         </div>
+
+        <!-- 移动端：顶部操作按钮滚出视口后，底部常驻“继续阅读” -->
+        <transition name="detail-dock">
+          <div v-if="showMobileDock" class="detail-dock">
+            <Button variant="outline" class="detail-dock__secondary" @click="openCatalog">目录</Button>
+            <Button class="detail-dock__primary" :disabled="readingPending" @click="handleReadAction">
+              {{ readActionLabel }}
+            </Button>
+          </div>
+        </transition>
 
         <!-- Cards Grid -->
         <div class="detail-grid">
@@ -98,24 +111,14 @@
             <div class="detail-card__body">
               <div class="detail-info-grid">
                 <div class="detail-info-item">
-                  <span class="detail-info-item__label">作者</span>
-                  <strong class="detail-info-item__value">{{ book.author || "未填写" }}</strong>
-                </div>
-                <div class="detail-info-item">
-                  <span class="detail-info-item__label">阅读进度</span>
-                  <strong class="detail-info-item__value">{{ progressPercentLabel }}</strong>
-                </div>
-                <div class="detail-info-item">
                   <span class="detail-info-item__label">最近阅读</span>
                   <strong class="detail-info-item__value">{{ formatOptionalDate(book.recent_read_at) }}</strong>
                 </div>
                 <div class="detail-info-item">
-                  <span class="detail-info-item__label">阅读定位</span>
-                  <strong class="detail-info-item__value">{{ progressTagLabel }}</strong>
-                </div>
-                <div class="detail-info-item detail-info-item--wide">
-                  <span class="detail-info-item__label">简介</span>
-                  <strong class="detail-info-item__value detail-info-item__value--pre">{{ book.description || "暂无简介" }}</strong>
+                  <span class="detail-info-item__label">平均篇幅</span>
+                  <strong class="detail-info-item__value">
+                    约 {{ formatNumber(Math.round(book.total_words / Math.max(1, book.total_chapters))) }} 字 / 章
+                  </strong>
                 </div>
               </div>
 
@@ -153,11 +156,6 @@
                   <span class="detail-info-item__label">更新时间</span>
                   <strong class="detail-info-item__value">{{ formatDate(book.updated_at) }}</strong>
                 </div>
-              </div>
-
-              <div class="detail-file-path">
-                <span class="detail-file-path__label">平均篇幅</span>
-                <code>约 {{ formatNumber(Math.round(book.total_words / Math.max(1, book.total_chapters))) }} 字 / 章</code>
               </div>
             </div>
           </div>
@@ -210,7 +208,7 @@
                     </Badge>
                   </div>
 
-                  <p class="detail-rule-preview__description">
+                  <p v-if="selectedRule.id !== book.chapter_rule_id" class="detail-rule-preview__description">
                     {{ selectedRule.description || "该规则暂无说明。" }}
                   </p>
 
@@ -250,6 +248,7 @@
         :book-title="book?.title ?? ''"
         :chapter-count="book?.total_chapters ?? 0"
         :chapters="chapters"
+        :current-chapter-index="progress?.chapter_index ?? null"
         @select="handleCatalogSelect"
       />
 
@@ -323,6 +322,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import { useIntersectionObserver, useMediaQuery } from "@vueuse/core";
+import { ArrowLeft } from "lucide-vue-next";
 import {
   Dialog,
   DialogContent,
@@ -423,18 +424,30 @@ const readActionLabel = computed(() => {
 
 const progressTagLabel = computed(() => {
   if (!progress.value) {
-    return "尚未开始";
+    return "尚未开始阅读";
   }
-  return `上次读到第 ${formatNumber(progress.value.chapter_index + 1)} 章`;
+  const chapterTitle = chapters.value[progress.value.chapter_index]?.chapter_title;
+  return chapterTitle
+    ? `上次读到 · ${chapterTitle}`
+    : `上次读到第 ${formatNumber(progress.value.chapter_index + 1)} 章`;
 });
 
 const progressPercentValue = computed(() => {
   return book.value?.progress_percent ?? progress.value?.percent ?? 0;
 });
 
-const progressPercentLabel = computed(() => {
-  return `进度 ${formatPercent(progressPercentValue.value)}`;
+const progressPercentShort = computed(() => formatPercent(progressPercentValue.value));
+
+// 移动端底部常驻操作栏：仅在 Hero 中的操作按钮滚出视口后出现，避免同屏重复。
+const heroActionsRef = ref<HTMLElement | null>(null);
+const heroActionsVisible = ref(true);
+const isCompactViewport = useMediaQuery("(max-width: 720px)");
+useIntersectionObserver(heroActionsRef, ([entry]) => {
+  heroActionsVisible.value = entry?.isIntersecting ?? true;
 });
+const showMobileDock = computed(
+  () => isCompactViewport.value && !!book.value && !heroActionsVisible.value && !catalogVisible.value,
+);
 
 function formatDate(value: string) {
   return formatDateTime(value, "时间未知");
@@ -734,10 +747,9 @@ watch(
   gap: 16px;
 }
 
-.book-detail-page__crumb {
-  color: var(--text-secondary);
-  font-size: 12px;
-  letter-spacing: 0.04em;
+.book-detail-page__back {
+  gap: 6px;
+  margin-left: -10px;
 }
 
 /* Hero: 轻小说文库风毛玻璃展示横幅 */
@@ -746,7 +758,9 @@ watch(
   overflow: hidden;
   display: grid;
   grid-template-columns: 164px minmax(0, 1fr);
-  gap: clamp(24px, 4vw, 40px);
+  grid-template-rows: auto 1fr;
+  column-gap: clamp(24px, 4vw, 40px);
+  row-gap: 15px;
   align-items: start;
   padding: clamp(22px, 3.5vw, 34px);
   border: 1px solid var(--border-color);
@@ -769,10 +783,17 @@ watch(
 }
 
 .detail-hero__cover {
+  grid-row: 1 / span 2;
   width: 164px;
   height: 222px;
   border-radius: var(--radius-md);
   box-shadow: 0 14px 32px rgba(96, 68, 198, 0.2);
+}
+
+.detail-hero__head {
+  display: grid;
+  gap: 12px;
+  align-content: start;
 }
 
 .detail-hero__body {
@@ -838,10 +859,59 @@ watch(
 .detail-hero__progress-text {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
   gap: 12px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
+}
+
+.detail-hero__progress-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail-hero__progress-text strong {
+  flex: none;
+  color: var(--text-primary);
+  font-size: 15px;
+}
+
+/* 移动端底部常驻操作栏 */
+.detail-dock {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  z-index: 40;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--surface-color) 94%, transparent);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-modal);
+}
+
+.detail-dock :deep(button) {
+  min-height: 44px;
+}
+
+.detail-dock-enter-active,
+.detail-dock-leave-active {
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease;
+}
+
+.detail-dock-enter-from,
+.detail-dock-leave-to {
+  opacity: 0;
+  transform: translateY(12px);
 }
 
 .detail-hero__actions {
@@ -1217,16 +1287,66 @@ watch(
   }
 
   .detail-hero {
-    grid-template-columns: 1fr;
+    grid-template-columns: 88px minmax(0, 1fr);
+    grid-template-rows: auto;
+    column-gap: 16px;
+    row-gap: 16px;
+    padding: 18px;
   }
 
-  .book-detail-page__topbar,
-  .detail-hero__actions,
+  /* 小封面与书名并排，操作按钮保持在首屏 */
+  .detail-hero__cover {
+    grid-row: auto;
+    width: 88px;
+    height: 120px;
+  }
+
+  .detail-hero__head {
+    gap: 6px;
+    align-self: center;
+  }
+
+  .detail-hero__eyebrow {
+    display: none;
+  }
+
+  .detail-hero__title {
+    font-size: clamp(20px, 6vw, 26px);
+  }
+
+  .detail-hero__body {
+    grid-column: 1 / -1;
+    gap: 14px;
+  }
+
+  .detail-hero__description {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+
+  .detail-hero__actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .detail-hero__primary {
+    grid-column: 1 / -1;
+  }
+
+  .book-detail-page {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+
   .detail-rule-card__actions,
   .detail-info-grid,
   .metadata-modal__footer {
     display: grid;
     grid-template-columns: 1fr;
+  }
+
+  .detail-hero__actions {
+    display: grid;
   }
 
   .detail-info-item--wide {

@@ -4,7 +4,7 @@
       <section class="login-page__intro">
         <div class="login-page__character-card">
           <div class="login-page__portrait-ring">
-            <img class="login-page__portrait" src="/icon-source.png" alt="初华的书" />
+            <img class="login-page__portrait" src="/login-portrait.webp" alt="初华的书" width="108" height="108" />
           </div>
           <div class="login-page__character-meta">
             <div class="login-page__eyebrow">

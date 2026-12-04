@@ -74,6 +74,8 @@ export const DEFAULT_READER_PREFERENCES: ReaderPreferencesState = {
 let pendingPatch: ApiUserPreferencesPatchRequest = {};
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let savePromise: Promise<void> | null = null;
+// 上次注入 DOM 的主题参数；未变化时跳过，避免拖动滑块时反复触发整页样式重算。
+let appliedThemeKey = "";
 
 function createDefaultBookshelfPreferences(): BookshelfPreferencesState {
   return { ...DEFAULT_BOOKSHELF_PREFERENCES };
@@ -451,7 +453,7 @@ export const usePreferencesStore = defineStore("preferences", {
         return;
       }
 
-      saveTimer = window.setTimeout(() => {
+      saveTimer = setTimeout(() => {
         saveTimer = null;
         void this.flushPendingPatch();
       }, debounceMs);
@@ -462,12 +464,12 @@ export const usePreferencesStore = defineStore("preferences", {
         saveTimer = null;
       }
 
-      if (isEmptyPatch(pendingPatch)) {
-        return;
+      // 已有请求在途：等它结束后再发送期间累积的改动，不能直接 return 导致最后一次修改滞留。
+      while (savePromise) {
+        await savePromise;
       }
 
-      if (savePromise) {
-        await savePromise;
+      if (isEmptyPatch(pendingPatch)) {
         return;
       }
 
@@ -477,7 +479,17 @@ export const usePreferencesStore = defineStore("preferences", {
 
       savePromise = preferencesApi.patch(patchToSend)
         .then((response) => {
+          // 请求期间用户又做了修改：保留本地最新值，避免旧响应把滑块"拉回"。
+          const localReader = pendingPatch.reader ? { ...this.reader } : null;
+          const localBookshelf = pendingPatch.bookshelf ? { ...this.bookshelf } : null;
           this.applyResponse(response);
+          if (localReader) {
+            this.reader = localReader;
+            this.applyReaderThemeToDOM();
+          }
+          if (localBookshelf) {
+            this.bookshelf = localBookshelf;
+          }
           this.persistLegacyReaderPreferences();
         })
         .catch((error) => {
@@ -496,6 +508,11 @@ export const usePreferencesStore = defineStore("preferences", {
       if (typeof document === "undefined") {
         return;
       }
+      const themeKey = `${this.reader.themeColor}|${this.reader.fontFamily}|${this.reader.borderRadius}`;
+      if (themeKey === appliedThemeKey) {
+        return;
+      }
+      appliedThemeKey = themeKey;
       // 将用户自定义主题色注入 CSS 变量；若为默认初华紫则交由 index.css 的亮/暗模式自动接管
       const defaultHex = DEFAULT_READER_PREFERENCES.themeColor.toLowerCase();
       if (this.reader.themeColor.toLowerCase() === defaultHex) {
@@ -506,7 +523,7 @@ export const usePreferencesStore = defineStore("preferences", {
       // 双轨字体：全局 UI 保持现代圆润无衬线，阅读器正文通过 --reader-font-family 独立切换霞鹜文楷/系统字体
       const readerFontFamily = this.reader.fontFamily === "lxgwwenkai"
         ? '"LXGW WenKai", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
-        : '"Plus Jakarta Sans", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif';
+        : '"HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei", sans-serif';
       document.documentElement.style.setProperty("--reader-font-family", readerFontFamily);
       // 根据圆角风格调整全局圆角：soft 模式更圆润，standard 模式更克制
       const radiusBase = this.reader.borderRadius === "soft" ? 22 : 14;

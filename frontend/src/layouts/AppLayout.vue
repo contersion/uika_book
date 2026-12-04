@@ -4,7 +4,7 @@
       v-if="!isImmersiveRoute"
       class="app-layout__header"
     >
-      <div class="app-layout__brand" @click="goTo('books')">
+      <button type="button" class="app-layout__brand" aria-label="初华的书，返回书架" @click="goTo('books')">
         <div class="app-layout__logo-ring">
           <img class="app-layout__logo" src="/icon-192.png" alt="初华的书" />
         </div>
@@ -15,7 +15,7 @@
           </div>
           <span class="app-layout__subtitle">Uika Light Reader</span>
         </div>
-      </div>
+      </button>
 
       <nav class="app-layout__nav" aria-label="主导航">
         <button
@@ -48,7 +48,13 @@
         </button>
 
         <div ref="userMenuRef" class="app-layout__user">
-          <div class="app-layout__user-trigger" @click="userMenuOpen = !userMenuOpen">
+          <button
+            type="button"
+            class="app-layout__user-trigger"
+            aria-haspopup="menu"
+            :aria-expanded="userMenuOpen"
+            @click="userMenuOpen = !userMenuOpen"
+          >
             <img class="app-layout__user-avatar" src="/icon-192.png" alt="" aria-hidden="true" />
             <div class="app-layout__user-meta">
               <span class="app-layout__username">{{ authStore.user?.username }}</span>
@@ -67,7 +73,7 @@
             >
               <polyline points="6 9 12 15 18 9" />
             </svg>
-          </div>
+          </button>
 
           <div v-show="userMenuOpen" class="app-layout__user-menu">
             <button
@@ -135,7 +141,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { onClickOutside } from "@vueuse/core";
+import { onClickOutside, useEventListener } from "@vueuse/core";
 import { Moon, Sun } from "lucide-vue-next";
 
 import { Button } from "@/components/ui/button";
@@ -161,6 +167,16 @@ const userMenuRef = ref<HTMLElement | null>(null);
 onClickOutside(userMenuRef, () => {
   userMenuOpen.value = false;
 });
+
+useEventListener(
+  typeof document === "undefined" ? null : document,
+  "keydown",
+  (event: KeyboardEvent) => {
+    if (event.key === "Escape") {
+      userMenuOpen.value = false;
+    }
+  },
+);
 
 const passwordModalVisible = ref(false);
 const passwordForm = ref({ oldPassword: "", newPassword: "", confirmPassword: "" });
@@ -250,8 +266,21 @@ async function handleChangePassword() {
   display: flex;
   align-items: center;
   gap: 12px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
   user-select: none;
+}
+
+.app-layout__brand:focus-visible,
+.app-layout__user-trigger:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 3px;
+  border-radius: 14px;
 }
 
 .app-layout__logo-ring {
@@ -383,6 +412,8 @@ async function handleChangePassword() {
   border: 1px solid var(--border-color-soft);
   border-radius: 999px;
   background: var(--surface-card-bg);
+  color: inherit;
+  font: inherit;
   cursor: pointer;
   transition: all 180ms ease;
 }
@@ -556,6 +587,13 @@ async function handleChangePassword() {
 
   .app-layout__content--immersive {
     padding: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  /* 窄屏隐藏英文副标题，避免品牌区换行 */
+  .app-layout__subtitle {
+    display: none;
   }
 }
 </style>

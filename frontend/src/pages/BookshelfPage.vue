@@ -7,13 +7,34 @@
     >
       <template #actions>
         <div class="bookshelf-page__header-actions">
-          <Button variant="ghost" size="sm" :disabled="loading" @click="handleRefresh">刷新</Button>
-          <Button variant="ghost" size="sm" :disabled="groupMutationPending" @click="groupManagerVisible = true">
-            分组管理
-          </Button>
-          <Button variant="outline" size="sm" @click="toggleEditMode">
-            {{ isEditMode ? "完成" : "编辑" }}
-          </Button>
+          <DropdownMenuRoot>
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="icon" title="更多操作" aria-label="更多操作">
+                <MoreHorizontal :size="18" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent class="bookshelf-menu" align="end" :side-offset="6">
+                <DropdownMenuItem class="bookshelf-menu__item" :disabled="loading" @select="handleRefresh">
+                  <RefreshCw :size="15" />
+                  <span>刷新书架</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  class="bookshelf-menu__item"
+                  :disabled="groupMutationPending"
+                  @select="groupManagerVisible = true"
+                >
+                  <FolderCog :size="15" />
+                  <span>分组管理</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem class="bookshelf-menu__item" @select="toggleEditMode">
+                  <Trash2 :size="15" />
+                  <span>{{ isEditMode ? "退出管理模式" : "管理书籍（删除）" }}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
+          <Button v-if="isEditMode" variant="outline" size="sm" @click="toggleEditMode">完成</Button>
           <input
             ref="fileInputRef"
             type="file"
@@ -22,11 +43,41 @@
             @change="handleFileUpload"
           />
           <Button variant="default" size="sm" :disabled="uploading" @click="fileInputRef?.click()">
-            {{ uploading ? "上传中…" : "上传 TXT ✦" }}
+            <Upload :size="15" />
+            {{ uploading ? "上传中…" : "上传 TXT" }}
           </Button>
         </div>
       </template>
     </PageHeader>
+
+    <!-- 继续阅读：最近在读的一本，一步回到上次位置 -->
+    <section
+      v-if="recentBook"
+      class="bookshelf-resume"
+      aria-label="继续阅读"
+    >
+      <BookCover
+        class="bookshelf-resume__cover"
+        :title="recentBook.title"
+        :cover-url="recentBook.cover_url"
+      />
+      <div class="bookshelf-resume__body">
+        <span class="bookshelf-resume__eyebrow">✦ 继续阅读 · {{ formatRecentShort(recentBook) }}</span>
+        <h2 class="bookshelf-resume__title" :title="recentBook.title">{{ recentBook.title }}</h2>
+        <div class="bookshelf-resume__progress">
+          <ProgressBar :percent="recentBook.progress_percent" />
+          <strong>{{ formatProgress(recentBook.progress_percent) }}</strong>
+        </div>
+      </div>
+      <Button
+        size="lg"
+        class="bookshelf-resume__action"
+        :disabled="continuingBookId === recentBook.id"
+        @click="continueReading(recentBook.id)"
+      >
+        继续阅读
+      </Button>
+    </section>
 
     <nav class="bookshelf-page__tabs" role="tablist" aria-label="书架分组筛选">
       <button
@@ -88,12 +139,23 @@
       </div>
 
       <div class="bookshelf-page__search">
+        <Search class="bookshelf-page__search-icon" :size="16" aria-hidden="true" />
         <Input
           v-model="searchKeyword"
-          placeholder="搜索书名或作者..."
+          type="search"
+          placeholder="搜索书名或作者"
+          aria-label="搜索书名或作者"
           @keydown.enter.prevent="handleSearch"
         />
-        <Button variant="secondary" size="sm" :disabled="loading" @click="handleSearch">搜索</Button>
+        <button
+          v-if="searchKeyword"
+          type="button"
+          class="bookshelf-page__search-clear"
+          aria-label="清空搜索"
+          @click="clearSearch"
+        >
+          <X :size="15" />
+        </button>
       </div>
     </div>
 
@@ -143,7 +205,7 @@
       :description="emptyDescription"
     >
       <template #action>
-        <Button variant="default" :disabled="uploading" @click="fileInputRef?.click()">上传 TXT ✦</Button>
+        <Button variant="default" :disabled="uploading" @click="fileInputRef?.click()">上传 TXT</Button>
       </template>
     </PageStatusPanel>
 
@@ -157,19 +219,25 @@
         v-for="book in displayedBooks"
         :key="book.id"
         class="bookshelf-poster"
+        role="link"
+        tabindex="0"
+        :aria-label="`查看《${book.title}》详情`"
         @click="goToDetail(book.id)"
+        @keydown.enter.self="goToDetail(book.id)"
       >
         <div class="bookshelf-poster__cover-wrap">
           <BookCover
             class="bookshelf-poster__cover"
             :title="book.title"
             :cover-url="book.cover_url"
-            fallback-text="无封面"
           />
 
-          <div class="bookshelf-poster__progress-badge">
+          <div
+            class="bookshelf-poster__progress-badge"
+            :class="{ 'bookshelf-poster__progress-badge--new': !hasProgress(book) }"
+          >
             <span class="bookshelf-poster__sparkle" aria-hidden="true">✦</span>
-            <span>{{ formatProgress(book.progress_percent) }}</span>
+            <span>{{ hasProgress(book) ? formatProgress(book.progress_percent) : "未读" }}</span>
           </div>
 
           <div v-if="book.groups.length" class="bookshelf-poster__groups">
@@ -198,7 +266,8 @@
             <span>{{ formatWordCount(book.total_words) }}</span>
           </div>
 
-          <ProgressBar :percent="book.progress_percent" />
+          <ProgressBar v-if="hasProgress(book)" :percent="book.progress_percent" />
+          <div v-else class="bookshelf-poster__progress-placeholder" aria-hidden="true" />
 
           <div class="bookshelf-poster__actions" @click.stop>
             <Button
@@ -211,21 +280,25 @@
             </Button>
             <Button
               variant="ghost"
-              size="sm"
-              class="bookshelf-poster__sub-btn"
+              size="icon"
+              class="bookshelf-poster__icon-btn"
+              title="设置分组"
+              :aria-label="`设置《${book.title}》的分组`"
               @click.stop="openBookGroupSelector(book)"
             >
-              分组
+              <FolderPlus :size="16" />
             </Button>
             <Button
               v-if="isEditMode"
-              variant="ghost"
-              size="sm"
-              class="bookshelf-poster__sub-btn bookshelf-item__action--danger"
+              variant="outline"
+              size="icon"
+              class="bookshelf-poster__icon-btn bookshelf-danger-btn"
+              title="删除"
+              :aria-label="`删除《${book.title}》`"
               :disabled="deletingBookId === book.id"
               @click.stop="confirmDelete(book)"
             >
-              删除
+              <Trash2 :size="16" />
             </Button>
           </div>
         </div>
@@ -238,13 +311,16 @@
         v-for="book in displayedBooks"
         :key="book.id"
         class="bookshelf-item"
+        role="link"
+        tabindex="0"
+        :aria-label="`查看《${book.title}》详情`"
         @click="goToDetail(book.id)"
+        @keydown.enter.self="goToDetail(book.id)"
       >
         <BookCover
           class="bookshelf-item__cover"
           :title="book.title"
           :cover-url="book.cover_url"
-          fallback-text="无封面"
         />
 
         <div class="bookshelf-item__body">
@@ -280,12 +356,11 @@
                 <span>阅读进度</span>
                 <strong>{{ formatProgress(book.progress_percent) }}</strong>
               </div>
-              <ProgressBar :percent="book.progress_percent" />
+              <ProgressBar v-if="hasProgress(book)" :percent="book.progress_percent" />
             </div>
 
             <div class="bookshelf-item__actions">
               <Button
-                variant="link"
                 size="sm"
                 class="bookshelf-item__action bookshelf-item__action--primary"
                 :disabled="continuingBookId === book.id"
@@ -293,21 +368,27 @@
               >
                 {{ continueLabel(book) }}
               </Button>
-              <Button variant="ghost" size="sm" class="bookshelf-item__action" @click.stop="goToDetail(book.id)">
-                详情
-              </Button>
-              <Button variant="ghost" size="sm" class="bookshelf-item__action" @click.stop="openBookGroupSelector(book)">
-                管理分组
+              <Button
+                variant="ghost"
+                size="icon"
+                class="bookshelf-item__action"
+                title="管理分组"
+                :aria-label="`管理《${book.title}》的分组`"
+                @click.stop="openBookGroupSelector(book)"
+              >
+                <FolderPlus :size="16" />
               </Button>
               <Button
                 v-if="isEditMode"
-                variant="ghost"
-                size="sm"
-                class="bookshelf-item__action bookshelf-item__action--danger"
+                variant="outline"
+                size="icon"
+                class="bookshelf-item__action bookshelf-danger-btn"
+                title="删除"
+                :aria-label="`删除《${book.title}》`"
                 :disabled="deletingBookId === book.id"
                 @click.stop="confirmDelete(book)"
               >
-                删除
+                <Trash2 :size="16" />
               </Button>
             </div>
           </div>
@@ -337,7 +418,26 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { LayoutGrid, LayoutList } from "lucide-vue-next";
+import {
+  FolderCog,
+  FolderPlus,
+  LayoutGrid,
+  LayoutList,
+  MoreHorizontal,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-vue-next";
+import {
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuRoot,
+  DropdownMenuTrigger,
+} from "reka-ui";
+import { watchDebounced } from "@vueuse/core";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -432,7 +532,43 @@ const filterOptions = computed(() => {
   ];
 });
 
-const displayedBooks = computed(() => books.value);
+const displayedBooks = computed(() => {
+  // 输入时先在本地即时过滤，防抖后再由服务端搜索（还会匹配文件名）给出最终结果。
+  const keyword = searchKeyword.value.trim().toLowerCase();
+  if (!keyword || keyword === appliedSearch.value.trim().toLowerCase()) {
+    return books.value;
+  }
+  return books.value.filter((book) =>
+    book.title.toLowerCase().includes(keyword) || (book.author ?? "").toLowerCase().includes(keyword),
+  );
+});
+
+// 书架首屏的“继续阅读”：仅在未筛选、未搜索时展示最近读过的一本。
+const recentBook = computed(() => {
+  if (activeFilter.value !== "all" || searchKeyword.value.trim() || appliedSearch.value.trim()) {
+    return null;
+  }
+  let latest: BookShelfItem | null = null;
+  let latestTime = 0;
+  for (const book of books.value) {
+    const time = Date.parse(book.recent_read_at ?? book.last_read_at ?? "");
+    if (Number.isFinite(time) && time > latestTime) {
+      latest = book;
+      latestTime = time;
+    }
+  }
+  return latest;
+});
+
+watchDebounced(
+  searchKeyword,
+  (value) => {
+    if (value.trim() !== appliedSearch.value) {
+      handleSearch();
+    }
+  },
+  { debounce: 350 },
+);
 
 const emptyTitle = computed(() => {
   if (appliedSearch.value.trim()) {
@@ -521,6 +657,30 @@ function formatReadingLabel(book: BookShelfItem) {
 
 function continueLabel(book: BookShelfItem) {
   return clampPercentage(book.progress_percent) > 0 ? "继续阅读" : "开始阅读";
+}
+
+function hasProgress(book: BookShelfItem) {
+  return clampPercentage(book.progress_percent) > 0;
+}
+
+function formatRecentShort(book: BookShelfItem) {
+  const value = book.recent_read_at ?? book.last_read_at;
+  if (!value) {
+    return "";
+  }
+  const diffMinutes = Math.max(0, Math.round((Date.now() - Date.parse(value)) / 60000));
+  if (diffMinutes < 1) return "刚刚";
+  if (diffMinutes < 60) return `${diffMinutes} 分钟前`;
+  const diffHours = Math.round(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours} 小时前`;
+  const diffDays = Math.round(diffHours / 24);
+  if (diffDays < 30) return `${diffDays} 天前`;
+  return formatDateTime(value);
+}
+
+function clearSearch() {
+  searchKeyword.value = "";
+  handleSearch();
 }
 
 const fileInputRef = ref<HTMLInputElement | null>(null);
@@ -866,6 +1026,7 @@ onUnmounted(() => {
 }
 
 .bookshelf-page__search {
+  position: relative;
   flex: 1 1 240px;
   min-width: 0;
   max-width: 360px;
@@ -878,11 +1039,96 @@ onUnmounted(() => {
 .bookshelf-page__search input {
   flex: 1 1 auto;
   min-width: 0;
+  padding-left: 36px;
+  padding-right: 36px;
 }
 
-.bookshelf-page__search button {
-  flex: 0 0 auto;
+.bookshelf-page__search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.bookshelf-page__search-icon {
+  position: absolute;
+  left: 12px;
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+
+.bookshelf-page__search-clear {
+  position: absolute;
+  right: 6px;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.bookshelf-page__search-clear:hover {
+  background: var(--surface-panel-soft-bg);
+  color: var(--text-primary);
+}
+
+/* 继续阅读横幅 */
+.bookshelf-resume {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  padding: 14px 18px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(ellipse 60% 120% at 100% 0%, var(--primary-soft), transparent 70%),
+    var(--surface-card-bg);
+  box-shadow: var(--shadow-soft);
+}
+
+.bookshelf-resume__cover {
+  width: 64px;
+  height: 86px;
+}
+
+.bookshelf-resume__body {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.bookshelf-resume__eyebrow {
+  color: var(--primary-color);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.bookshelf-resume__title {
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.35;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.bookshelf-resume__progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 420px;
+}
+
+.bookshelf-resume__progress strong {
+  flex: none;
+  color: var(--text-primary);
+  font-size: 13px;
 }
 
 .bookshelf-page__alert {
@@ -917,6 +1163,12 @@ onUnmounted(() => {
   transform: translateY(-4px);
   border-color: var(--border-color);
   box-shadow: var(--shadow-card-hover);
+}
+
+.bookshelf-poster:focus-visible,
+.bookshelf-item:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 3px;
 }
 
 .bookshelf-poster--loading {
@@ -967,6 +1219,15 @@ onUnmounted(() => {
 .bookshelf-poster__sparkle {
   color: var(--accent-color);
   font-size: 10px;
+}
+
+.bookshelf-poster__progress-badge--new {
+  background: rgba(255, 255, 255, 0.9);
+  color: #3B2E66;
+}
+
+.bookshelf-poster__progress-placeholder {
+  height: 6px;
 }
 
 .bookshelf-poster__groups {
@@ -1049,9 +1310,20 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.bookshelf-poster__sub-btn {
-  padding-left: 8px;
-  padding-right: 8px;
+.bookshelf-poster__icon-btn {
+  flex: none;
+}
+
+/* 危险操作：统一危险色描边按钮 */
+.bookshelf-danger-btn {
+  border-color: color-mix(in srgb, var(--alert-destructive-text) 45%, transparent);
+  color: var(--alert-destructive-text);
+}
+
+.bookshelf-danger-btn:hover {
+  border-color: var(--alert-destructive-text);
+  background: var(--alert-destructive-bg);
+  color: var(--alert-destructive-text);
 }
 
 /* 详细列表视图 */
@@ -1195,7 +1467,7 @@ onUnmounted(() => {
 
 .bookshelf-item__actions {
   display: flex;
-  gap: 4px;
+  gap: 6px;
   align-items: center;
   flex-wrap: wrap;
 }
@@ -1206,15 +1478,6 @@ onUnmounted(() => {
 
 .bookshelf-item__action--primary {
   font-weight: 700;
-}
-
-.bookshelf-item__action--danger {
-  color: var(--alert-destructive-text);
-}
-
-.bookshelf-item__action--danger:hover {
-  color: var(--alert-destructive-text);
-  background: var(--alert-destructive-bg);
 }
 
 @media (max-width: 960px) {
@@ -1284,5 +1547,64 @@ onUnmounted(() => {
   .bookshelf-item__facts {
     display: none;
   }
+
+  .bookshelf-resume {
+    grid-template-columns: 52px minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .bookshelf-resume__cover {
+    width: 52px;
+    height: 70px;
+  }
+
+  .bookshelf-resume__title {
+    font-size: 16px;
+  }
+
+  .bookshelf-resume__action {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+}
+</style>
+
+<style>
+/* 书架“更多”菜单：内容经 Portal 渲染到 body，使用非 scoped 样式 */
+.bookshelf-menu {
+  z-index: 60;
+  min-width: 188px;
+  padding: 6px;
+  border: 1px solid var(--dialog-border);
+  border-radius: 14px;
+  background: var(--dialog-bg);
+  backdrop-filter: blur(16px);
+  box-shadow: var(--shadow-modal);
+}
+
+.bookshelf-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.bookshelf-menu__item[data-highlighted] {
+  background: var(--surface-panel-soft-bg);
+  color: var(--primary-color);
+}
+
+.bookshelf-menu__item[data-disabled] {
+  opacity: 0.5;
+  pointer-events: none;
 }
 </style>

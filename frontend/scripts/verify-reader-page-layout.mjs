@@ -6,8 +6,11 @@ const frontendRoot = cwd.endsWith(`${process.platform === "win32" ? "\\" : "/"}f
   ? cwd
   : resolve(cwd, "frontend");
 const readerPagePath = resolve(frontendRoot, "src/pages/ReaderPage.vue");
+// 正文分段逻辑已抽取到 utils/reader-content.ts（记录每段原文偏移）。
+const readerContentPath = resolve(frontendRoot, "src/utils/reader-content.ts");
 
 const source = readFileSync(readerPagePath, "utf8");
+const contentSource = readFileSync(readerContentPath, "utf8");
 const failures = [];
 
 function expectMatch(pattern, message) {
@@ -22,10 +25,14 @@ function expectNoMatch(pattern, message) {
   }
 }
 
-expectMatch(
-  /function buildReaderParagraphs\(content: string\)\s*\{[\s\S]*?split\(\/\\n\+\/\)[\s\S]*?trim\(\)/,
-  "正文分段仍未按单换行拆分并清理段首缩进，段间距和统一首行缩进都无法可靠生效。",
-);
+// 按单换行拆分（\r、\n 均视为断行），并清理段首空白/全角缩进与段尾空白。
+if (
+  !/READER_LINE_PATTERN = \/\[\^\\r\\n\]\+\/gu/.test(contentSource) ||
+  !/READER_LEADING_WHITESPACE_PATTERN = \/\^\[\\s\\u3000\]\+\/u/.test(contentSource) ||
+  !/function appendParagraphBlocks[\s\S]*?READER_LINE_PATTERN[\s\S]*?trimEnd\(\)/.test(contentSource)
+) {
+  failures.push("正文分段仍未按单换行拆分并清理段首缩进，段间距和统一首行缩进都无法可靠生效。");
+}
 
 expectMatch(
   /\.reader-content__paragraph\s*\{[^}]*text-indent:\s*(?:var\(--reader-paragraph-indent\)|2em);[^}]*\}/,

@@ -1,5 +1,10 @@
 <template>
-  <div class="book-cover" :class="{ 'book-cover--filled': !!resolvedCoverUrl }" aria-hidden="true">
+  <div
+    class="book-cover"
+    :class="{ 'book-cover--filled': !!resolvedCoverUrl, 'book-cover--generated': !resolvedCoverUrl }"
+    :style="resolvedCoverUrl ? undefined : { '--cover-hue': String(coverHue) }"
+    aria-hidden="true"
+  >
     <span class="book-cover__spine" />
     <img
       v-if="resolvedCoverUrl"
@@ -11,8 +16,8 @@
     <div v-else class="book-cover__placeholder">
       <span class="book-cover__star book-cover__star--tl">✦</span>
       <span class="book-cover__star book-cover__star--br">✦</span>
-      <span class="book-cover__type">LIGHT TXT</span>
       <strong class="book-cover__letter">{{ coverLetter }}</strong>
+      <span class="book-cover__name">{{ displayTitle }}</span>
       <span v-if="fallbackText" class="book-cover__text">{{ fallbackText }}</span>
     </div>
   </div>
@@ -27,7 +32,7 @@ const props = withDefaults(
   defineProps<{
     title: string;
     coverUrl?: string | null;
-    /** 无封面时在底部显示的提示文字，传空字符串则不显示 */
+    /** 无封面时在底部显示的提示文字（如"点击上传封面"），传空字符串则不显示 */
     fallbackText?: string;
   }>(),
   {
@@ -36,11 +41,28 @@ const props = withDefaults(
   },
 );
 
+// 书名开头的【标签】/[标签]/（标签）/《》等前缀不参与封面展示，否则大量封面会只剩一个括号。
+const TITLE_PREFIX_PATTERN = /^\s*(?:[【\[（(《<〔「『][^】\]）)》>〕」』]*[】\]）)》>〕」』]\s*)+/u;
+
 const resolvedCoverUrl = computed(() => resolveApiAssetUrl(props.coverUrl ?? null));
 
+const displayTitle = computed(() => {
+  const trimmed = props.title.trim();
+  return trimmed.replace(TITLE_PREFIX_PATTERN, "").replace(/\.txt$/iu, "").trim() || trimmed;
+});
+
 const coverLetter = computed(() => {
-  const normalized = props.title.trim();
-  return normalized ? normalized.slice(0, 1).toUpperCase() : "U";
+  const letter = displayTitle.value.match(/[\p{L}\p{N}]/u)?.[0];
+  return letter ? letter.toUpperCase() : "书";
+});
+
+// 按书名生成稳定色相，让无封面的书在书架上也能一眼区分。
+const coverHue = computed(() => {
+  let hash = 0;
+  for (const character of displayTitle.value) {
+    hash = (hash * 31 + (character.codePointAt(0) ?? 0)) >>> 0;
+  }
+  return hash % 360;
 });
 </script>
 
@@ -52,6 +74,7 @@ const coverLetter = computed(() => {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  container-type: inline-size;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   background: var(--surface-cover-bg);
@@ -61,6 +84,14 @@ const coverLetter = computed(() => {
 
 .book-cover--filled {
   background: var(--surface-cover-fill-bg);
+}
+
+/* 无封面：按书名色相生成的渐变底 */
+.book-cover--generated {
+  border-color: hsl(var(--cover-hue) 40% 50% / 0.35);
+  background:
+    radial-gradient(circle at 78% 18%, hsl(calc(var(--cover-hue) + 40) 80% 80% / 0.45), transparent 46%),
+    linear-gradient(155deg, hsl(var(--cover-hue) 52% 64%) 0%, hsl(calc(var(--cover-hue) + 28) 46% 44%) 100%);
 }
 
 /* 仿真轻小说左侧书脊压痕光效 */
@@ -94,10 +125,11 @@ const coverLetter = computed(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 8px;
-  border: 1px dashed var(--border-color);
+  gap: 8px;
+  padding: 12px 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.35);
   border-radius: calc(var(--radius-md) - 5px);
+  color: #fff;
   text-align: center;
 }
 
@@ -105,8 +137,7 @@ const coverLetter = computed(() => {
   position: absolute;
   font-size: 11px;
   line-height: 1;
-  color: var(--accent-color);
-  opacity: 0.85;
+  color: rgba(255, 244, 214, 0.9);
 }
 
 .book-cover__star--tl {
@@ -119,31 +150,53 @@ const coverLetter = computed(() => {
   bottom: 6px;
 }
 
-.book-cover__type {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--primary-soft);
-  color: var(--primary-color);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-}
-
 .book-cover__letter {
   font-family: var(--font-display);
-  font-size: clamp(32px, 4vw, 44px);
+  font-size: clamp(30px, 32cqw, 48px);
   font-weight: 800;
   line-height: 1.05;
-  background: var(--brand-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: #fff;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.25);
+}
+
+.book-cover__name {
+  display: -webkit-box;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: rgba(255, 255, 255, 0.92);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  word-break: break-all;
 }
 
 .book-cover__text {
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-secondary);
-  opacity: 0.85;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+/* 小尺寸封面（列表缩略图、移动端详情）只保留首字，避免文字挤压 */
+@container (max-width: 110px) {
+  .book-cover__name,
+  .book-cover__text,
+  .book-cover__star {
+    display: none;
+  }
+
+  .book-cover__placeholder {
+    padding: 6px;
+  }
+}
+</style>
+
+<style>
+/* 深色主题下降低生成封面的亮度（非 scoped：需要匹配 body 上的主题类） */
+body.app-theme--dark .book-cover--generated {
+  background:
+    radial-gradient(circle at 78% 18%, hsl(calc(var(--cover-hue) + 40) 70% 60% / 0.28), transparent 46%),
+    linear-gradient(155deg, hsl(var(--cover-hue) 42% 34%) 0%, hsl(calc(var(--cover-hue) + 28) 40% 20%) 100%);
 }
 </style>

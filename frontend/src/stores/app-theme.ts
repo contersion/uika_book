@@ -71,6 +71,8 @@ function applyThemeToDocument(theme: AppThemeMode) {
   document.body.classList.remove(`${APP_THEME_CLASS_PREFIX}light`, `${APP_THEME_CLASS_PREFIX}dark`);
   document.body.classList.add(nextThemeClass);
   document.documentElement.style.colorScheme = theme;
+  // 与 index.html 首帧内联脚本共用：html[data-theme] 决定根背景色（安全区域/过度滚动区域）。
+  document.documentElement.setAttribute("data-theme", theme);
 
   // 动态更新 theme-color meta，使 PWA 状态栏/导航栏颜色与当前主题匹配
   // 避免暗色模式下系统 UI 显示浅色产生白线/色边
